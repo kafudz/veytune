@@ -28,6 +28,7 @@ pkgbase = veytune-git
 	conflicts = veytune
 	options = !strip
 	options = !debug
+	options = !lto
 	source = veytune::git+https://github.com/kafudz/veytune.git#branch=main
 	sha256sums = SKIP
 

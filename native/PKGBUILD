@@ -28,7 +28,8 @@ optdepends=('noto-fonts: default UI font'
             'noto-fonts-cjk: CJK fallback font (second loaded)'
             'ttf-dejavu: fallback font for sidebar icon glyphs')
 # Binary is already stripped by Cargo's release profile.
-options=('!strip' '!debug')
+# !lto: see ../PKGBUILD (Arch CFLAGS -flto=auto breaks aws-lc-sys linking).
+options=('!strip' '!debug' '!lto')
 source=("veytune::git+https://github.com/kafudz/veytune.git#tag=v${pkgver}")
 sha256sums=('SKIP')
 

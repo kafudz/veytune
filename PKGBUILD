@@ -31,7 +31,10 @@ optdepends=('noto-fonts: default UI font'
             'ttf-dejavu: fallback font for sidebar icon glyphs')
 conflicts=('veytune')
 # The Cargo release profile already strips the binary.
-options=('!strip' '!debug')
+# !lto: makepkg would append -flto=auto to CFLAGS, making aws-lc-sys's
+# C objects GCC LTO bitcode that rust-lld cannot link (undefined
+# aws_lc_* symbols). The Rust side already uses thin LTO via Cargo.
+options=('!strip' '!debug' '!lto')
 source=("veytune::git+$url.git#branch=main")
 sha256sums=('SKIP')
 
