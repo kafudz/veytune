@@ -199,7 +199,11 @@ impl VeytuneApp {
                     if let Some(embed) = &self.embed {
                         let logical_w = ui.ctx().screen_rect().width();
                         let collapsed_eff = self.sidebar_collapsed || logical_w < 720.0;
-                        let sidebar_w = if collapsed_eff { 56.0 } else { 168.0 };
+                        let sidebar_w = if collapsed_eff {
+                            crate::player::SIDEBAR_W_COLLAPSED
+                        } else {
+                            crate::player::SIDEBAR_W_EXPANDED
+                        };
                         embed.set_basis(crate::player::EmbedBasis {
                             dx: rect.left() - sidebar_w,
                             top: eff_top,

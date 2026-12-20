@@ -239,6 +239,12 @@ pub fn connect(
 /// or display failures are reported as errors and callers fall back to
 /// mpv's own window. Geometry is synced by the UI loop: `sync(Some(rect))`
 /// maps+moves the child to the physical-pixel rect, `sync(None)` unmaps it.
+/// Sidebar widths (logical points), shared by the UI layout and the
+/// embed resize-replication thread — they must agree exactly or the
+/// replicated player rect drifts during window drags.
+pub const SIDEBAR_W_EXPANDED: f32 = 144.0;
+pub const SIDEBAR_W_COLLAPSED: f32 = 48.0;
+
 /// Logical layout basis for thread-side player rect replication.
 #[derive(Clone, Copy)]
 pub struct EmbedBasis {
@@ -255,7 +261,7 @@ pub struct EmbedBasis {
     pub ppp: f32,
     /// Actual content avail width (logical) at sync time.
     pub avail: f32,
-    /// Sidebar width assumed at sync time (56 collapsed / 168 normal).
+    /// Sidebar width assumed at sync time (see `SIDEBAR_W_*`).
     pub sidebar_w: f32,
     /// Logical window width at sync time.
     pub logical_w: f32,
@@ -600,7 +606,11 @@ impl X11Embed {
                             // leave the rect unchanged (no stretch/leak).
                             let lw = size.0 as f32 / basis.ppp;
                             let collapsed = basis.manual_collapsed || lw < 720.0;
-                            let sidebar_w = if collapsed { 56.0 } else { 168.0 };
+                            let sidebar_w = if collapsed {
+                                SIDEBAR_W_COLLAPSED
+                            } else {
+                                SIDEBAR_W_EXPANDED
+                            };
                             // Delta-exact from the measured sync-time avail:
                             // only the window-width and sidebar-mode deltas
                             // change it, so no assumed margin constants can

@@ -13,7 +13,7 @@ impl VeytuneApp {
             .frame(
                 egui::Frame::default()
                     .fill(Color32::from_rgb(15, 15, 15))
-                    .inner_margin(egui::Margin::symmetric(12, 6)),
+                    .inner_margin(egui::Margin::symmetric(10, 3)),
             )
             .show(ctx, |ui| {
                 // Absolute slots (left group / centred pill / right group):
@@ -21,7 +21,7 @@ impl VeytuneApp {
                 // dead-centre at every window width. Flow-layout slots
                 // drifted it left (measured ~240px off-centre).
                 let avail = ui.available_rect_before_wrap();
-                let row_h = 28.0;
+                let row_h = 26.0;
                 let (row, _) = ui.allocate_exact_size(
                     egui::Vec2::new(avail.width(), row_h),
                     egui::Sense::hover(),
@@ -77,7 +77,7 @@ impl VeytuneApp {
                         .fill(Color32::from_rgb(18, 18, 18))
                         .stroke(Stroke::new(1.0_f32, Color32::from_rgb(48, 48, 48)))
                         .corner_radius(egui::CornerRadius::same(3))
-                        .inner_margin(egui::Margin::symmetric(10, 3))
+                        .inner_margin(egui::Margin::symmetric(8, 2))
                         .show(&mut pill, |ui| {
                             ui.horizontal(|ui| {
                                 let response = ui.add(
@@ -155,14 +155,18 @@ impl VeytuneApp {
         // again as soon as the window is wide enough).
         let auto_collapsed = ctx.available_rect().width() < 720.0;
         let collapsed = self.sidebar_collapsed || auto_collapsed;
-        let width = if collapsed { 56.0 } else { 168.0 };
+        let width = if collapsed {
+            crate::player::SIDEBAR_W_COLLAPSED
+        } else {
+            crate::player::SIDEBAR_W_EXPANDED
+        };
         egui::SidePanel::left("sidebar")
             .resizable(false)
             .exact_width(width)
             .frame(
                 egui::Frame::default()
                     .fill(Color32::from_rgb(15, 15, 15))
-                    .inner_margin(egui::Margin::symmetric(8, 10)),
+                    .inner_margin(egui::Margin::symmetric(6, 6)),
             )
             .show(ctx, |ui| {
                 ui.vertical(|ui| {
@@ -230,7 +234,7 @@ impl VeytuneApp {
             ui.vertical_centered(|ui| {
                 if ui
                     .add_sized(
-                        [40.0, 28.0],
+                        [32.0, 26.0],
                         egui::Button::new(RichText::new(icon).size(13.0)).fill(fill),
                     )
                     .clicked()
@@ -243,7 +247,7 @@ impl VeytuneApp {
         } else {
             // Left-aligned row (Button centres its text): custom paint.
             let (rect, response) = ui.allocate_exact_size(
-                egui::Vec2::new(ui.available_width(), 36.0),
+                egui::Vec2::new(ui.available_width(), 30.0),
                 egui::Sense::click(),
             );
             let painter = ui.painter().clone();
