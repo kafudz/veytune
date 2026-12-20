@@ -57,15 +57,41 @@ function __vtDuration(d) {
   return null;
 }
 
-function __vtPublished(v) {
-  const t = v.published && v.published.text;
+function __vtAgeText(t) {
   if (typeof t !== "string") return null;
-  const m = t.match(/(\d+)\s*(second|minute|hour|day|week|month|year)/i);
+  const m = t.match(/(\d+)\s*(seconds?|minutes?|hours?|days?|weeks?|months?|years?|sec|min|h|d|w|mo|yr)\b/i);
   if (!m) return null;
-  const mult = { second: 1, minute: 60, hour: 3600, day: 86400, week: 604800, month: 2592000, year: 31536000 }[
-    m[2].toLowerCase()
-  ];
-  return Math.floor(Date.now() / 1000) - Number(m[1]) * mult;
+  const mult = {
+    second: 1, sec: 1, minute: 60, min: 60, hour: 3600, h: 3600,
+    day: 86400, d: 86400, week: 604800, w: 604800,
+    month: 2592000, mo: 2592000, year: 31536000, yr: 31536000,
+  }[m[2].toLowerCase()];
+  return mult ? Math.floor(Date.now() / 1000) - Number(m[1]) * mult : null;
+}
+
+function __vtPublished(v) {
+  return __vtAgeText(v.published && v.published.text);
+}
+
+function __vtLockup(v, channelName, channelId) {
+  const md = v.metadata || {};
+  const rows = (md.metadata && md.metadata.metadata_rows) || [];
+  const parts = (rows[0] && rows[0].metadata_parts) || [];
+  const partText = (i) => {
+    const p = parts[i];
+    return p && p.text ? p.text.text || "" : "";
+  };
+  const thumbs = (v.content_image && v.content_image.image) || [];
+  return {
+    id: v.content_id,
+    title: (md.title && md.title.text) || "",
+    uploader: channelName || "",
+    channel_id: channelId || null,
+    duration: null,
+    view_count: __vtCount(partText(0)),
+    timestamp: __vtAgeText(partText(1)),
+    thumbnail: thumbs.length ? thumbs[thumbs.length - 1].url : null,
+  };
 }
 
 function __vtVideo(v) {
@@ -114,6 +140,17 @@ export async function __veytune_basic_info(urlOrId) {
   });
 }
 
+export async function __veytune_channel_videos(channelId) {
+  const it = await __vtInit();
+  const channel = await it.getChannel(channelId);
+  const chName = (channel.header && channel.header.page_title) || "";
+  const vids = await channel.getVideos();
+  const list = Array.isArray(vids) ? vids : (vids && vids.videos) || [];
+  return list
+    .slice(0, 30)
+    .map((v) => (v.type === "LockupView" ? __vtLockup(v, chName, channelId) : __vtVideo(v)));
+}
+
 export async function __veytune_comments(videoId) {
   const it = await __vtInit();
   const section = await it.getComments(videoId);
@@ -149,6 +186,11 @@ pub enum YtJsJob {
         url: String,
         ytdlp: YtDlp,
         reply: Sender<(String, Result<Vec<Comment>, String>)>,
+    },
+    ChannelVideos {
+        channel_id: String,
+        ytdlp: YtDlp,
+        reply: Sender<(String, Result<Vec<Video>, String>)>,
     },
 }
 
@@ -343,6 +385,32 @@ pub fn run_worker(rx: Receiver<YtJsJob>) {
                     }
                 };
                 let _ = reply.send((video_id, result));
+            }
+            YtJsJob::ChannelVideos {
+                channel_id,
+                ytdlp,
+                reply,
+            } => {
+                let result = (|| -> Result<Vec<Video>, String> {
+                    let session = ensure_session(&mut session)?;
+                    let value = call(session, "__veytune_channel_videos", json!([channel_id]))?;
+                    let items = value.as_array().ok_or_else(|| {
+                        "youtubei.js channel videos returned non-array".to_owned()
+                    })?;
+                    Ok(items.iter().filter_map(video_from_json).collect())
+                })();
+                let result = match result {
+                    Ok(videos) => Ok(videos),
+                    Err(error) => {
+                        eprintln!(
+                            "veytune: embedded youtubei.js channel videos failed ({error}); falling back to yt-dlp"
+                        );
+                        ytdlp
+                            .channel_videos(&channel_id, 30)
+                            .map_err(|e| e.to_string())
+                    }
+                };
+                let _ = reply.send((channel_id, result));
             }
         }
     }

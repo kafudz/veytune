@@ -80,6 +80,7 @@ impl VeytuneApp {
         let mut list = false;
         let mut share = false;
         let mut toggle_subscribe = false;
+        let mut open_channel_requested: Option<(String, String)> = None;
         let mut open_id: Option<String> = None;
         let mut caption_pick: Option<String> = None;
         let mut load_comments_clicked = false;
@@ -321,7 +322,25 @@ impl VeytuneApp {
                     draw_avatar(ui, channel, 36.0);
                     ui.add_space(6.0);
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(channel).size(11.5).strong());
+                        // Channel name is a link to the channel page
+                        // (when a channel ID is known).
+                        let name_resp = ui.add(
+                            egui::Label::new(RichText::new(channel).size(11.5).strong()).sense(
+                                if current.channel_id.is_some() {
+                                    egui::Sense::click()
+                                } else {
+                                    egui::Sense::hover()
+                                },
+                            ),
+                        );
+                        if name_resp.clicked() {
+                            if let Some(cid) = &current.channel_id {
+                                open_channel_requested = Some((cid.clone(), channel.to_owned()));
+                            }
+                        }
+                        if current.channel_id.is_some() {
+                            name_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        }
                         let sub_meta = match (current.view_count, current.timestamp) {
                             (Some(v), Some(ts)) => {
                                 format!("{} views · {}", fmt_compact(v), age_label(ts))
@@ -696,6 +715,9 @@ impl VeytuneApp {
         if share {
             ui.ctx().copy_text(current.display_url());
             self.status_message = "Link copied to clipboard".to_owned();
+        }
+        if let Some((cid, cname)) = open_channel_requested {
+            self.open_channel(cid, cname);
         }
         if toggle_subscribe {
             if let Some(cid) = current.channel_id.clone() {

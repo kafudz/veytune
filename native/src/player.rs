@@ -216,6 +216,7 @@ pub fn connect(
         (4, "percent-pos"),
         (5, "fullscreen"),
         (6, "video-params"),
+        (7, "eof-reached"),
     ] {
         handle.send(observe_property(name, id));
     }
@@ -1070,9 +1071,9 @@ mod tests {
             use std::io::BufRead as _;
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut received: Vec<String> = Vec::new();
-            // loadfile + 6 observers, then one client command.
+            // loadfile + 7 observers, then one client command.
             let mut line = String::new();
-            for _ in 0..8 {
+            for _ in 0..9 {
                 line.clear();
                 if reader.read_line(&mut line).unwrap() == 0 {
                     break;

@@ -36,6 +36,7 @@ enum Tab {
     Library,
     Settings,
     Watch,
+    Channel,
 }
 struct DownloadTask {
     id: u64,
@@ -484,6 +485,13 @@ pub struct VeytuneApp {
     searched: bool,
     watch: Option<Video>,
     watch_queue: Vec<Video>,
+    /// Tab the user came from when entering Watch; playback ending
+    /// auto-closes back to it.
+    watch_origin_tab: Tab,
+    /// Open channel page: `(channel_id, display_name)`.
+    channel_page: Option<(String, String)>,
+    channel_videos: Vec<Video>,
+    channel_receiver: Option<Receiver<(String, Result<Vec<Video>, String>)>>,
     /// Decoded thumbnail textures by video ID.
     thumbnails: std::collections::HashMap<String, (egui::TextureHandle, egui::Vec2)>,
     thumb_loading: std::collections::HashSet<String>,
@@ -835,6 +843,10 @@ impl VeytuneApp {
             searched: false,
             watch: None,
             watch_queue: Vec::new(),
+            watch_origin_tab: Tab::Search,
+            channel_page: None,
+            channel_videos: Vec::new(),
+            channel_receiver: None,
             thumbnails: std::collections::HashMap::new(),
             thumb_loading: std::collections::HashSet::new(),
             thumb_failed: std::collections::HashSet::new(),
@@ -1468,6 +1480,29 @@ impl VeytuneApp {
             }
         }
 
+        if let Some(polled) = self.channel_receiver.as_ref().map(Receiver::try_recv) {
+            match polled {
+                Ok((channel_id, Ok(videos))) => {
+                    self.channel_receiver = None;
+                    if self
+                        .channel_page
+                        .as_ref()
+                        .is_some_and(|(id, _)| id == &channel_id)
+                    {
+                        self.channel_videos = videos;
+                    }
+                }
+                Ok((_, Err(error))) => {
+                    self.channel_receiver = None;
+                    self.error_message = Some(error);
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.channel_receiver = None;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+
         for kind in [
             CategoryKind::Music,
             CategoryKind::Gaming,
@@ -1567,6 +1602,18 @@ impl VeytuneApp {
                                         session.paused = v;
                                     }
                                 }
+                                "eof-reached" => {
+                                    // With --keep-open=yes mpv pauses at
+                                    // EOF and may not emit end-file (e.g.
+                                    // when a seek lands past the end), but
+                                    // eof-reached is reliable. Treat it
+                                    // as ended; the loop guard below keeps
+                                    // loop mode playing (mpv restarts and
+                                    // clears the flag).
+                                    if value.as_bool() == Some(true) {
+                                        ended = true;
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -1583,6 +1630,23 @@ impl VeytuneApp {
                     }
                 }
                 self.save_player_progress();
+                // Auto-close at end of playback (unless looping):
+                // stop the player and, if still on Watch, return to
+                // the tab the user came from. PiP browsing elsewhere
+                // just stops in place without yanking the tab.
+                let loop_on = self.player.as_ref().is_some_and(|s| s.loop_on);
+                if !loop_on {
+                    self.stop_player();
+                    if self.current_tab == Tab::Watch {
+                        let origin = self.watch_origin_tab;
+                        self.current_tab = if origin == Tab::Watch {
+                            Tab::Search
+                        } else {
+                            origin
+                        };
+                    }
+                    self.status_message = "Playback ended".to_owned();
+                }
             } else if self.player.is_some() {
                 // Persist progress at most every ~15s of playback.
                 let due = self
@@ -1804,6 +1868,9 @@ impl VeytuneApp {
     }
 
     fn open_watch(&mut self, video: Video, queue: Vec<Video>) {
+        if self.current_tab != Tab::Watch {
+            self.watch_origin_tab = self.current_tab;
+        }
         self.watch = Some(video.clone());
         self.watch_queue = queue;
         self.current_tab = Tab::Watch;
@@ -1995,6 +2062,7 @@ impl eframe::App for VeytuneApp {
                         Tab::Playlists => self.draw_playlists(ui),
                         Tab::History => self.draw_history(ui),
                         Tab::Watch => self.draw_watch(ui),
+                        Tab::Channel => self.draw_channel(ui),
                         Tab::Downloads => self.draw_downloads(ui),
                         Tab::Library => self.draw_library(ui),
                         Tab::Settings => self.draw_settings(ui),
@@ -2019,6 +2087,9 @@ impl eframe::App for VeytuneApp {
                     embed.set_pip(false);
                 }
                 self.pip = false;
+            }
+            if self.current_tab == Tab::Watch && self.prev_tab != Tab::Watch {
+                self.watch_origin_tab = self.prev_tab;
             }
             self.prev_tab = self.current_tab;
         }

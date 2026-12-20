@@ -646,6 +646,104 @@ impl VeytuneApp {
         }
     }
 
+    /// Open a channel page (from the Watch channel row): fetch its
+    /// latest videos via the embedded-JS backend when enabled
+    /// (yt-dlp fallback inside that worker), else yt-dlp directly.
+    pub(super) fn open_channel(&mut self, channel_id: String, name: String) {
+        if channel_id.trim().is_empty() {
+            return;
+        }
+        self.channel_page = Some((channel_id.clone(), name));
+        self.channel_videos.clear();
+        self.current_tab = Tab::Channel;
+        let (tx, rx) = mpsc::channel();
+        self.channel_receiver = Some(rx);
+        if self.settings.ytjs_enabled {
+            let _ = self.ytjs_sender.send(crate::ytjs::YtJsJob::ChannelVideos {
+                channel_id: channel_id.clone(),
+                ytdlp: self.ytdlp.clone(),
+                reply: tx,
+            });
+        } else {
+            let ytdlp = self.ytdlp.clone();
+            self.workers.spawn(move || {
+                let result = ytdlp
+                    .channel_videos(&channel_id, 30)
+                    .map_err(|e| e.to_string());
+                let _ = tx.send((channel_id, result));
+            });
+        }
+    }
+
+    pub(super) fn draw_channel(&mut self, ui: &mut egui::Ui) {
+        let Some((channel_id, name)) = self.channel_page.clone() else {
+            ui.label("No channel selected.");
+            return;
+        };
+        let mut back = false;
+        let mut toggle_subscribe = false;
+        ui.horizontal(|ui| {
+            if ui.small_button("← Back").clicked() {
+                back = true;
+            }
+            draw_avatar(ui, &name, 40.0);
+            ui.add_space(8.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new(name.clone()).size(14.0).strong());
+                ui.label(
+                    RichText::new(channel_id.clone())
+                        .size(9.0)
+                        .color(Color32::from_gray(140)),
+                );
+            });
+        });
+        ui.add_space(8.0);
+        let subscribed = self
+            .library
+            .subscriptions
+            .iter()
+            .any(|c| c.id == channel_id);
+        if ui
+            .small_button(if subscribed {
+                "Subscribed ✓"
+            } else {
+                "Subscribe"
+            })
+            .clicked()
+        {
+            toggle_subscribe = true;
+        }
+        ui.add_space(12.0);
+        if self.channel_receiver.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Loading channel videos…");
+            });
+        } else if self.channel_videos.is_empty() {
+            ui.label("No videos found for this channel.");
+        } else if let Some(video) = self.draw_video_grid(ui, &self.channel_videos.clone()) {
+            let queue = self.channel_videos.clone();
+            self.open_watch(video, queue);
+        }
+        if back {
+            self.current_tab = if self.watch.is_some() {
+                Tab::Watch
+            } else {
+                Tab::Search
+            };
+        }
+        if toggle_subscribe {
+            if subscribed {
+                if self.library.unsubscribe(&channel_id) {
+                    self.save_library_best_effort();
+                    self.status_message = "Unsubscribed".to_owned();
+                }
+            } else {
+                self.subscribe(channel_id.clone(), name.clone());
+            }
+        }
+    }
+
     pub(super) fn draw_search(&mut self, ui: &mut egui::Ui) {
         if self.busy {
             ui.horizontal(|ui| {
