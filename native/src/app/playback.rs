@@ -3,7 +3,36 @@
 
 use super::*;
 
+/// Quality-menu choices: persisted `quality_override` value → button label.
+const QUALITY_CHOICES: [(&str, &str); 9] = [
+    ("auto", "Auto"),
+    ("2160", "2160p"),
+    ("1440", "1440p"),
+    ("1080", "1080p"),
+    ("720", "720p"),
+    ("480", "480p"),
+    ("360", "360p"),
+    ("240", "240p"),
+    ("audio", "Audio"),
+];
+
 impl VeytuneApp {
+    /// Toolbar button label for the current quality cap: the menu
+    /// toggle reads `HD` on Auto, else the cap itself (e.g. `1080p`).
+    pub(super) fn quality_button_label(quality_override: &str) -> String {
+        match quality_override {
+            "auto" => "HD".to_owned(),
+            "audio" => "audio".to_owned(),
+            v => format!("{v}p"),
+        }
+    }
+
+    /// Live stream resolution (`1920×1080`) once mpv reports params.
+    fn resolution_label(session: &PlayerSession) -> Option<String> {
+        (session.video_w > 0 && session.video_h > 0)
+            .then(|| format!("{}×{}", session.video_w, session.video_h))
+    }
+
     /// Persist the current player's position for its video (if any).
     pub(super) fn save_player_progress(&mut self) {
         if let Some(session) = &self.player {
@@ -295,6 +324,7 @@ impl VeytuneApp {
         perf_open: bool,
         quality_open: bool,
         screenshot_open: bool,
+        quality_label: &str,
         ui: &mut egui::Ui,
     ) -> PlayerActions {
         if session.is_none() {
@@ -317,7 +347,7 @@ impl VeytuneApp {
                     ui.add_sized([34.0, 24.0], egui::Button::new("⚡").small());
                     ui.add_sized(
                         [34.0, 24.0],
-                        egui::Button::new(RichText::new("HD").size(9.0).strong()).small(),
+                        egui::Button::new(RichText::new(quality_label).size(9.0).strong()).small(),
                     );
                 });
                 ui.label(
@@ -439,10 +469,13 @@ impl VeytuneApp {
             {
                 perf_toggle = true;
             }
+            if let Some(res) = Self::resolution_label(session) {
+                ui.label(RichText::new(res).size(9.0).color(Color32::from_gray(170)));
+            }
             if ui
                 .add_sized(
                     [34.0, 24.0],
-                    egui::Button::new(RichText::new("HD").size(9.0).strong())
+                    egui::Button::new(RichText::new(quality_label).size(9.0).strong())
                         .fill(Color32::from_rgb(172, 44, 54)),
                 )
                 .clicked()
@@ -469,17 +502,7 @@ impl VeytuneApp {
         }
         if quality_open {
             ui.horizontal_wrapped(|ui| {
-                for (value, label) in [
-                    ("auto", "Auto"),
-                    ("2160", "2160p"),
-                    ("1440", "1440p"),
-                    ("1080", "1080p"),
-                    ("720", "720p"),
-                    ("480", "480p"),
-                    ("360", "360p"),
-                    ("240", "240p"),
-                    ("audio", "Audio"),
-                ] {
+                for (value, label) in QUALITY_CHOICES {
                     if ui.small_button(label).clicked() {
                         quality_pick = Some(value.to_owned());
                     }
@@ -555,16 +578,20 @@ impl VeytuneApp {
     /// Compact single-row controls for the pinned player (shown while
     /// the Watch page is scrolled and the video is pinned under the
     /// header): transport, skip, seek slider, time, speed cycle,
-    /// fullscreen, PiP. Perf/quality/screenshot/loop stay on the
-    /// in-flow bar, reachable again when scrolled back to the top.
+    /// fullscreen, PiP, and the quality (HD) menu. Perf/screenshot/
+    /// loop stay on the in-flow bar, reachable again at the top.
     pub(super) fn draw_pinned_controls(
         session: &mut PlayerSession,
         pip_active: bool,
+        quality_open: bool,
+        quality_label: &str,
         ui: &mut egui::Ui,
     ) -> PlayerActions {
         let mut stop_clicked = false;
         let mut pip_toggle = false;
         let mut fullscreen_toggle = false;
+        let mut quality_toggle = false;
+        let mut quality_pick: Option<String> = None;
         ui.spacing_mut().item_spacing = egui::Vec2::new(5.0, 4.0);
         ui.horizontal(|ui| {
             if ui
@@ -604,10 +631,11 @@ impl VeytuneApp {
             {
                 session.handle.seek_relative(10.0);
             }
-            // Seek slider takes the remaining width (time label, speed
-            // and fullscreen are reserved after it).
+            // Seek slider takes the remaining width (time label, speed,
+            // resolution label, quality button and fullscreen are
+            // reserved after it).
             let mut pos = session.position;
-            let slider_w = (ui.available_width() - 150.0).max(60.0);
+            let slider_w = (ui.available_width() - 220.0).max(60.0);
             let resp = ui.add_sized(
                 [slider_w, 22.0],
                 egui::Slider::new(&mut pos, 0.0..=session.duration.max(0.01)).show_value(false),
@@ -640,6 +668,20 @@ impl VeytuneApp {
                 session.speed = next;
                 session.handle.set_speed(next);
             }
+            if let Some(res) = Self::resolution_label(session) {
+                ui.label(RichText::new(res).size(9.0).color(Color32::from_gray(170)));
+            }
+            if ui
+                .add_sized(
+                    [36.0, 22.0],
+                    egui::Button::new(RichText::new(quality_label).size(9.0).strong())
+                        .small()
+                        .fill(Color32::from_rgb(172, 44, 54)),
+                )
+                .clicked()
+            {
+                quality_toggle = true;
+            }
             if ui
                 .add_sized([28.0, 22.0], egui::Button::new("⛶").small())
                 .clicked()
@@ -647,10 +689,21 @@ impl VeytuneApp {
                 fullscreen_toggle = true;
             }
         });
+        if quality_open {
+            ui.horizontal_wrapped(|ui| {
+                for (value, label) in QUALITY_CHOICES {
+                    if ui.small_button(label).clicked() {
+                        quality_pick = Some(value.to_owned());
+                    }
+                }
+            });
+        }
         PlayerActions {
             pip_toggle,
             stop: stop_clicked,
             fullscreen_toggle,
+            quality_toggle,
+            quality_pick,
             ..PlayerActions::default()
         }
     }
@@ -884,6 +937,7 @@ impl VeytuneApp {
                 let perf_open = self.perf_open;
                 let quality_open = self.quality_open;
                 let screenshot_open = self.screenshot_open;
+                let quality_label = Self::quality_button_label(&self.settings.quality_override);
                 actions = Self::draw_player_controls(
                     self.player.as_mut(),
                     embed_present,
@@ -892,6 +946,7 @@ impl VeytuneApp {
                     perf_open,
                     quality_open,
                     screenshot_open,
+                    &quality_label,
                     ui,
                 );
             });

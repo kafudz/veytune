@@ -277,6 +277,7 @@ impl VeytuneApp {
                     let perf_open = self.perf_open;
                     let quality_open = self.quality_open;
                     let screenshot_open = self.screenshot_open;
+                    let quality_label = Self::quality_button_label(&self.settings.quality_override);
                     let acts = Self::draw_player_controls(
                         self.player.as_mut(),
                         embed_present,
@@ -285,6 +286,7 @@ impl VeytuneApp {
                         perf_open,
                         quality_open,
                         screenshot_open,
+                        &quality_label,
                         ui,
                     );
                     player_actions = Some(acts);
@@ -646,9 +648,14 @@ impl VeytuneApp {
                             .inner_margin(egui::Margin::symmetric(8, 4))
                             .show(ui, |ui| {
                                 ui.set_width((strip.width() - 16.0).max(0.0));
+                                let quality_label =
+                                    Self::quality_button_label(&self.settings.quality_override);
+                                let quality_open = self.quality_open;
                                 pinned_actions = Self::draw_pinned_controls(
                                     self.player.as_mut().expect("checked is_some above"),
                                     pip_active,
+                                    quality_open,
+                                    &quality_label,
                                     ui,
                                 );
                             });
