@@ -94,7 +94,7 @@ impl VeytuneApp {
         // drawn afterwards as a Foreground area (see below).
         let mut pinned_strip: Option<egui::Rect> = None;
         const PINNED_CONTROLS_H: f32 = 30.0;
-        let mut draw_left = |ui: &mut egui::Ui| {
+        let mut draw_player = |ui: &mut egui::Ui| {
             ui.vertical(|ui| {
                 // Main column: player area, title, channel/action row, description.
                 ui.set_width(left_w);
@@ -289,6 +289,12 @@ impl VeytuneApp {
                     );
                     player_actions = Some(acts);
                 }
+            });
+        };
+
+        let mut draw_below = |ui: &mut egui::Ui| {
+            ui.vertical(|ui| {
+                ui.set_width(left_w);
                 ui.add_space(18.0);
                 ui.label(
                     RichText::new(display_title.as_str())
@@ -550,17 +556,72 @@ impl VeytuneApp {
                 }
             });
         };
+        // Pane heights are allocated explicitly: a ScrollArea inside
+        // flow layout here sizes from available space, which starved
+        // both panes (rail empty, center viewport a sliver). The
+        // player block is thumb_h + controls row (~34px incl. spacing).
+        let pane = ui.available_rect_before_wrap();
+        let player_h = left_w * 9.0 / 16.0 + 40.0;
+        let below_h = (pane.height() - player_h).max(60.0);
         if stacked {
+            // Player fixed at top; title/comments and the rail share
+            // the scrolling area below it.
             ui.vertical(|ui| {
-                draw_left(ui);
-                ui.add_space(16.0);
-                draw_right(ui);
+                draw_player(ui);
+                ui.allocate_ui_with_layout(
+                    egui::Vec2::new(left_w, below_h),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("watch-center")
+                            .auto_shrink([false, false])
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                            )
+                            .show(ui, |ui| {
+                                draw_below(ui);
+                                ui.add_space(16.0);
+                                draw_right(ui);
+                            });
+                    },
+                );
             });
         } else {
+            // Center pane: fixed player + independently scrolling
+            // title/comments below. Right pane: Up-next rail with its
+            // own scroll, unaffected by center scrolling.
             ui.horizontal(|ui| {
-                draw_left(ui);
+                ui.vertical(|ui| {
+                    draw_player(ui);
+                    ui.allocate_ui_with_layout(
+                        egui::Vec2::new(left_w, below_h),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("watch-center")
+                                .auto_shrink([false, false])
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                )
+                                .show(ui, |ui| draw_below(ui));
+                        },
+                    );
+                });
                 ui.add_space(16.0);
-                draw_right(ui);
+                let rail_w = (pane.width() - left_w - 16.0).max(120.0);
+                ui.allocate_ui_with_layout(
+                    egui::Vec2::new(rail_w, pane.height()),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("watch-rail")
+                            .auto_shrink([false, false])
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                            )
+                            .show(ui, |ui| draw_right(ui));
+                    },
+                );
             });
         }
 

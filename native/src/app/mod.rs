@@ -1825,6 +1825,12 @@ impl eframe::App for VeytuneApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::default().inner_margin(egui::Margin::symmetric(16, 12)))
             .show(ctx, |ui| {
+                if self.current_tab == Tab::Watch {
+                    // Watch manages its own panes (fixed player,
+                    // independently scrolling center column and rail).
+                    self.draw_watch(ui);
+                    return;
+                }
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
