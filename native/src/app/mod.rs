@@ -512,6 +512,7 @@ pub struct VeytuneApp {
     rename_text: String,
     delete_confirm: Option<String>,
     invidious_instance_edit: String,
+    subscriptions_import_path_edit: String,
     music_feed: CategoryFeed,
     gaming_feed: CategoryFeed,
     movies_feed: CategoryFeed,
@@ -521,6 +522,32 @@ pub struct VeytuneApp {
     screenshot_open: bool,
     screenshot_receiver: Option<Receiver<Result<PathBuf, String>>>,
     egui_ctx: egui::Context,
+}
+
+/// Civil date (`YYYY-MM-DD`) for a count of days since 1970-01-01
+/// (Howard Hinnant's civil_from_days algorithm).
+fn civil_from_days(days_since_epoch: i64) -> String {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn today_civil_string() -> String {
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_secs() / 86_400) as i64)
+        .unwrap_or(0);
+    civil_from_days(days)
 }
 
 /// Interpret pill input as an address when it looks like one: full or
@@ -829,6 +856,7 @@ impl VeytuneApp {
             rename_text: String::new(),
             delete_confirm: None,
             invidious_instance_edit,
+            subscriptions_import_path_edit: String::new(),
             music_feed: CategoryFeed::default(),
             gaming_feed: CategoryFeed::default(),
             movies_feed: CategoryFeed::default(),
@@ -1004,6 +1032,130 @@ impl VeytuneApp {
                 .iter()
                 .map(|c| c.id.clone())
                 .collect(),
+        }
+    }
+
+    /// Channels visible under the active profile (export source).
+    fn active_channels(&self) -> Vec<crate::model::Channel> {
+        let ids = self.active_channel_ids();
+        ids.iter()
+            .filter_map(|id| {
+                self.library
+                    .subscriptions
+                    .iter()
+                    .find(|c| &c.id == id)
+                    .cloned()
+            })
+            .collect()
+    }
+
+    fn export_dir(&self) -> PathBuf {
+        let configured = self.settings.download_directory.trim();
+        let configured_path = PathBuf::from(configured);
+        if !configured.is_empty() && configured_path.is_absolute() {
+            configured_path
+        } else {
+            dirs::download_dir().unwrap_or_else(|| PathBuf::from("."))
+        }
+    }
+
+    /// Write the active profile's subscriptions to the download
+    /// directory in the requested format (see `importer`).
+    fn export_subscriptions(&mut self, kind: importer::SubscriptionExport) {
+        let channels = self.active_channels();
+        if channels.is_empty() {
+            self.error_message = Some("No subscriptions to export".to_owned());
+            return;
+        }
+        let date = today_civil_string();
+        let (filename, contents) = match kind {
+            importer::SubscriptionExport::Opml => (
+                format!("veytune-subscriptions-{date}.opml"),
+                importer::export_opml(&channels),
+            ),
+            importer::SubscriptionExport::YoutubeJson => (
+                format!("veytune-subscriptions-{date}.json"),
+                importer::export_youtube_json(&channels),
+            ),
+            importer::SubscriptionExport::Csv => (
+                format!("veytune-subscriptions-{date}.csv"),
+                importer::export_csv(&channels),
+            ),
+            importer::SubscriptionExport::NewPipeJson => (
+                format!("newpipe-subscriptions-{date}.json"),
+                importer::export_newpipe_json(&channels),
+            ),
+            importer::SubscriptionExport::VeytuneDb => (
+                format!("veytune-subscriptions-{date}.db"),
+                importer::export_profiles_db(&self.library.profiles, &self.library.subscriptions),
+            ),
+        };
+        let dir = self.export_dir();
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            self.error_message = Some(format!("Could not create export directory: {error}"));
+            return;
+        }
+        let path = dir.join(&filename);
+        match std::fs::write(&path, contents) {
+            Ok(()) => {
+                self.status_message = format!(
+                    "Exported {} subscriptions to {}",
+                    channels.len(),
+                    path.display()
+                );
+                eprintln!("veytune: {}", self.status_message);
+                self.error_message = None;
+            }
+            Err(error) => {
+                self.error_message = Some(format!("Could not export subscriptions: {error}"))
+            }
+        }
+    }
+
+    /// Import subscriptions from a file (OPML/XML, YouTube/NewPipe
+    /// JSON, CSV, or legacy Veytune .db) at the Settings path field.
+    fn import_subscriptions_file(&mut self) {
+        let path_str = self.subscriptions_import_path_edit.trim().to_owned();
+        if path_str.is_empty() {
+            self.error_message = Some("Enter a subscription file path first".to_owned());
+            return;
+        }
+        let path = PathBuf::from(&path_str);
+        let contents = match std::fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(error) => {
+                self.error_message = Some(format!("Could not read {}: {error}", path.display()));
+                return;
+            }
+        };
+        match importer::parse_subscription_file(&contents, &path_str) {
+            Ok(channels) => {
+                let total = channels.len();
+                let mut added = 0;
+                for channel in channels {
+                    if self.library.subscribe(channel.clone()) {
+                        added += 1;
+                    }
+                    if let Some(profile) = self
+                        .library
+                        .profiles
+                        .iter_mut()
+                        .find(|p| p.id == self.settings.active_profile)
+                    {
+                        if !profile.channel_ids.contains(&channel.id) {
+                            profile.channel_ids.push(channel.id.clone());
+                        }
+                    }
+                }
+                self.save_library_best_effort();
+                self.status_message = format!(
+                    "Imported {total} subscriptions ({added} new) from {}",
+                    path.display()
+                );
+                eprintln!("veytune: {}", self.status_message);
+                self.error_message = None;
+            }
+            Err(error) => self.error_message = Some(error),
         }
     }
 
@@ -1902,7 +2054,16 @@ impl eframe::App for VeytuneApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{age_label, fmt_compact, normalize_address_input, valid_thumbnail_url};
+    use super::{
+        age_label, civil_from_days, fmt_compact, normalize_address_input, valid_thumbnail_url,
+    };
+
+    #[test]
+    fn civil_dates() {
+        assert_eq!(civil_from_days(0), "1970-01-01");
+        assert_eq!(civil_from_days(20_000), "2024-10-04");
+        assert_eq!(civil_from_days(19_782), "2024-02-29");
+    }
 
     #[test]
     fn address_inputs_normalize() {

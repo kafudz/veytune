@@ -413,7 +413,7 @@ impl VeytuneApp {
         );
         ui.checkbox(
             &mut self.settings.ytjs_enabled,
-            "Experimental: embedded youtubei.js (Deno) for search/comments/URLs instead of yt-dlp (falls back on failure)",
+            "Use embedded youtubei.js (Deno) for search/comments/URLs instead of yt-dlp (falls back on failure)",
         );
         ui.horizontal(|ui| {
             ui.label("Instance:");
@@ -453,6 +453,38 @@ impl VeytuneApp {
         {
             self.start_import();
         }
+
+        ui.add_space(18.0);
+        ui.label(RichText::new("Subscriptions export/import").strong());
+        ui.horizontal(|ui| {
+            if ui.small_button("Export OPML").clicked() {
+                self.export_subscriptions(importer::SubscriptionExport::Opml);
+            }
+            if ui.small_button("Export YouTube JSON").clicked() {
+                self.export_subscriptions(importer::SubscriptionExport::YoutubeJson);
+            }
+            if ui.small_button("Export CSV").clicked() {
+                self.export_subscriptions(importer::SubscriptionExport::Csv);
+            }
+            if ui.small_button("Export NewPipe JSON").clicked() {
+                self.export_subscriptions(importer::SubscriptionExport::NewPipeJson);
+            }
+            if ui.small_button("Export Veytune DB").clicked() {
+                self.export_subscriptions(importer::SubscriptionExport::VeytuneDb);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Import file:");
+            ui.text_edit_singleline(&mut self.subscriptions_import_path_edit);
+            if ui.small_button("Import").clicked() {
+                self.import_subscriptions_file();
+            }
+        });
+        ui.label(
+            RichText::new("Exports write to your download directory (active profile). Import accepts .opml/.xml, YouTube/NewPipe .json, .csv, and Veytune .db files.")
+                .size(9.0)
+                .color(Color32::from_gray(140)),
+        );
 
         ui.add_space(18.0);
         ui.label(RichText::new("External tools").strong());

@@ -1,4 +1,4 @@
-//! Experimental embedded-JS backend: runs the youtubei.js browser
+//! Embedded-JS backend: runs the youtubei.js browser
 //! bundle (MIT, LuanRT/YouTube.js 18.3.0; see assets/youtubei-LICENSE.txt)
 //! in-process via rustyscript (Deno/V8) for search, single-video basic
 //! info, and comments — no yt-dlp subprocess on those paths.

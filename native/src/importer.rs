@@ -10,12 +10,14 @@
 //! dependency-free replay importer possible: parse lines, keep last doc per
 //! `_id`, honour `$$deleted`, merge `$set` updates onto the previous doc.
 //!
-//! Honest limitation: standalone `$push`/`$pull`/`$unset` lines cannot be
-//! replayed without reimplementing NeDB's update engine. They are counted
-//! in the report and skipped; in practice `@seald-io/nedb` persists a full
-//! replacement document for most updates, and a later full line supersedes
-//! any skipped operator line. Record counts in the report let the user
-//! verify the import instead of trusting it blindly.
+//! Operator update lines (`$set`/`$unset`/`$inc`/`$push`/`$pull`/
+//! `$addToSet`, including dotted paths and `$each`/`$in`) are replayed
+//! onto the previous document — the legacy app records subscription
+//! changes exactly that way (`$push`/`$pull` on profile `subscriptions`).
+//! Unsupported forms (`$position`/`$sort`/`$slice`, updates to missing
+//! documents) are counted in the report and skipped rather than guessed
+//! at. Record counts in the report let the user verify the import
+//! instead of trusting it blindly.
 //!
 //! This module only ever *reads* the legacy files. It never opens them for
 //! writing, never compacts/migrates them in place.
@@ -24,7 +26,7 @@ use crate::model::{
     Channel, FeedVideo, HistoryEntry, Playlist, PlaylistVideo, Profile, SearchHistoryEntry,
 };
 use anyhow::{Context, Result};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -43,7 +45,8 @@ pub struct ImportReport {
     pub missing_files: Vec<String>,
     /// Lines that were not valid JSON (e.g. truncated last line from a crash).
     pub malformed_lines: usize,
-    /// `$push`/`$pull`/`$unset` update lines we cannot replay (see module docs).
+    /// Operator update lines we could not replay (unsupported forms or
+    /// updates to missing documents; see module docs).
     pub skipped_operator_lines: usize,
 }
 
@@ -103,6 +106,171 @@ pub fn legacy_user_data_dir() -> PathBuf {
         .join("FreeTube")
 }
 
+/// Resolve a dotted path (`"a.b"`) to a mutable node, if it exists.
+fn get_path_mut<'a>(root: &'a mut Value, parts: &[&str]) -> Option<&'a mut Value> {
+    let mut cur = root;
+    for part in parts {
+        cur = cur.as_object_mut()?.get_mut(*part)?;
+    }
+    Some(cur)
+}
+
+/// Set a dotted path, creating intermediate objects as needed.
+fn set_path(root: &mut Value, parts: &[&str], value: Value) {
+    if parts.is_empty() {
+        *root = value;
+        return;
+    }
+    if !root.is_object() {
+        *root = Value::Object(serde_json::Map::new());
+    }
+    let obj = root.as_object_mut().expect("just ensured object");
+    if parts.len() == 1 {
+        obj.insert(parts[0].to_owned(), value);
+        return;
+    }
+    let entry = obj
+        .entry(parts[0].to_owned())
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    set_path(entry, &parts[1..], value);
+}
+
+/// Remove a dotted path (missing parents are a no-op).
+fn remove_path(root: &mut Value, parts: &[&str]) {
+    if parts.is_empty() {
+        return;
+    }
+    let Some(obj) = root.as_object_mut() else {
+        return;
+    };
+    if parts.len() == 1 {
+        obj.remove(parts[0]);
+        return;
+    }
+    if let Some(child) = obj.get_mut(parts[0]) {
+        remove_path(child, &parts[1..]);
+    }
+}
+
+/// Does `elem` match a `$pull` condition? Conditions are scalars
+/// (equality), field maps (`{id: "UC…"}` — every field must match,
+/// with `$in` supported per-field), or `{$in: [...]}`.
+fn pull_matches(elem: &Value, cond: &Value) -> bool {
+    match cond {
+        Value::Object(map) => {
+            if let Some(list) = map.get("$in").and_then(Value::as_array) {
+                return list.iter().any(|v| v == elem);
+            }
+            map.iter().all(|(field, want)| {
+                let Some(got) = elem.get(field) else {
+                    return false;
+                };
+                match want
+                    .as_object()
+                    .and_then(|m| m.get("$in"))
+                    .and_then(Value::as_array)
+                {
+                    Some(options) => options.iter().any(|v| v == got),
+                    None => got == want,
+                }
+            })
+        }
+        Value::Array(list) => list.iter().any(|v| v == elem),
+        _ => elem == cond,
+    }
+}
+
+/// Apply one NeDB operator update document to `doc`. Returns false if
+/// any part had an unsupported shape (the caller counts the line as
+/// skipped; whatever applied stays applied).
+fn apply_operators(doc: &mut Value, update: &serde_json::Map<String, Value>) -> bool {
+    let mut ok = true;
+    let fields_of = |name: &str| -> Option<&serde_json::Map<String, Value>> {
+        match update.get(name) {
+            Some(Value::Object(map)) => Some(map),
+            Some(_) => None,
+            None => Some(&EMPTY_MAP),
+        }
+    };
+    if let Some(set) = fields_of("$set") {
+        for (key, value) in set {
+            set_path(doc, &key.split('.').collect::<Vec<_>>(), value.clone());
+        }
+    } else {
+        ok = false;
+    }
+    if let Some(unset) = fields_of("$unset") {
+        for key in unset.keys() {
+            remove_path(doc, &key.split('.').collect::<Vec<_>>());
+        }
+    } else {
+        ok = false;
+    }
+    if let Some(inc) = fields_of("$inc") {
+        for (key, increment) in inc {
+            let parts: Vec<&str> = key.split('.').collect();
+            let current = get_path_mut(doc, &parts)
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let Some(delta) = increment.as_f64() else {
+                ok = false;
+                continue;
+            };
+            set_path(doc, &parts, serde_json::json!(current + delta));
+        }
+    } else {
+        ok = false;
+    }
+    for (op, dedup) in [("$push", false), ("$addToSet", true)] {
+        let Some(map) = fields_of(op) else {
+            ok = false;
+            continue;
+        };
+        for (key, value) in map {
+            let parts: Vec<&str> = key.split('.').collect();
+            if get_path_mut(doc, &parts).is_none() {
+                set_path(doc, &parts, Value::Array(Vec::new()));
+            }
+            let Some(array) = get_path_mut(doc, &parts).and_then(Value::as_array_mut) else {
+                ok = false;
+                continue;
+            };
+            let items: Vec<Value> = match value.as_object().and_then(|o| o.get("$each")) {
+                Some(Value::Array(each)) => {
+                    if value.as_object().is_some_and(|o| {
+                        o.contains_key("$position")
+                            || o.contains_key("$sort")
+                            || o.contains_key("$slice")
+                    }) {
+                        ok = false;
+                    }
+                    each.clone()
+                }
+                _ => vec![value.clone()],
+            };
+            for item in items {
+                if !dedup || !array.contains(&item) {
+                    array.push(item);
+                }
+            }
+        }
+    }
+    if let Some(pull) = fields_of("$pull") {
+        for (key, cond) in pull {
+            let parts: Vec<&str> = key.split('.').collect();
+            if let Some(array) = get_path_mut(doc, &parts).and_then(Value::as_array_mut) {
+                array.retain(|elem| !pull_matches(elem, cond));
+            }
+        }
+    } else {
+        ok = false;
+    }
+    ok
+}
+
+static EMPTY_MAP: std::sync::LazyLock<serde_json::Map<String, Value>> =
+    std::sync::LazyLock::new(serde_json::Map::new);
+
 #[derive(Default)]
 struct NedbReplay {
     /// `_id` -> latest document, insertion-ordered by first appearance.
@@ -145,31 +313,19 @@ impl NedbReplay {
                 continue;
             }
 
-            if obj.contains_key("$set") {
-                // Field-level update: merge ($set) onto the previous doc.
-                // Dotted keys (`"a.b"`) would need path setting — skip those
-                // keys rather than writing a literal dotted key.
-                let entry = self.docs.entry(id.to_owned()).or_insert_with(|| {
-                    self.order.push(id.to_owned());
-                    Value::Object(serde_json::Map::new())
-                });
-                if let (Some(entry_obj), Some(set_obj)) =
-                    (entry.as_object_mut(), obj["$set"].as_object())
-                {
-                    for (key, value) in set_obj {
-                        if !key.contains('.') {
-                            entry_obj.insert(key.clone(), value.clone());
-                        }
-                    }
+            const OPERATORS: [&str; 6] = ["$set", "$unset", "$inc", "$push", "$pull", "$addToSet"];
+            if obj.keys().any(|k| OPERATORS.contains(&k.as_str())) {
+                // Field-level update: apply the operators onto the
+                // previous doc. Updates to missing documents are
+                // skipped (NeDB itself no-ops without upsert) and
+                // counted, as are unsupported operator forms.
+                let Some(entry) = self.docs.get_mut(id) else {
+                    self.skipped_operator_lines += 1;
+                    continue;
+                };
+                if !apply_operators(entry, obj) {
+                    self.skipped_operator_lines += 1;
                 }
-                continue;
-            }
-
-            if obj
-                .keys()
-                .any(|k| matches!(k.as_str(), "$push" | "$pull" | "$unset" | "$inc"))
-            {
-                self.skipped_operator_lines += 1;
                 continue;
             }
 
@@ -460,6 +616,346 @@ pub fn import() -> Result<ImportData> {
         .with_context(|| format!("could not import legacy data from {}", dir.display()))
 }
 
+/// Subscription export formats (mirroring the legacy app's choices).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubscriptionExport {
+    Opml,
+    YoutubeJson,
+    Csv,
+    NewPipeJson,
+    VeytuneDb,
+}
+
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn xml_unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// YouTube OPML export (same shape the legacy app wrote).
+pub fn export_opml(channels: &[Channel]) -> String {
+    let mut out =
+        String::from("<opml version=\"1.1\"><body><outline text=\"YouTube Subscriptions\" title=\"YouTube Subscriptions\">");
+    for channel in channels {
+        let name = xml_escape(&channel.name);
+        out.push_str(&format!(
+            "<outline text=\"{name}\" title=\"{name}\" type=\"rss\" xmlUrl=\"https://www.youtube.com/feeds/videos.xml?channel_id={}\"/>",
+            channel.id
+        ));
+    }
+    out.push_str("</outline></body></opml>");
+    out
+}
+
+/// YouTube CSV export (`Channel ID,Channel URL,Channel title`).
+pub fn export_csv(channels: &[Channel]) -> String {
+    let mut out = String::from("Channel ID,Channel URL,Channel title\n");
+    for channel in channels {
+        let name = channel.name.replace('"', "\"\"");
+        out.push_str(&format!(
+            "{id},https://www.youtube.com/channel/{id},\"{name}\"\n",
+            id = channel.id
+        ));
+    }
+    out.push('\n');
+    out
+}
+
+/// YouTube subscriptions JSON export (Innertube subscription shape).
+pub fn export_youtube_json(channels: &[Channel]) -> String {
+    let items: Vec<Value> = channels
+        .iter()
+        .map(|channel| {
+            let thumb = channel.thumbnail.clone().unwrap_or_default();
+            json!({
+                "contentDetails": {"activityType": "all", "newItemCount": 0, "totalItemCount": 0},
+                "etag": "",
+                "id": "",
+                "kind": "youtube#subscription",
+                "snippet": {
+                    "channelId": channel.id,
+                    "description": "",
+                    "publishedAt": "1970-01-01T00:00:00Z",
+                    "resourceId": {"channelId": channel.id, "kind": "youtube#channel"},
+                    "thumbnails": {
+                        "default": {"url": thumb},
+                        "high": {"url": thumb},
+                        "medium": {"url": thumb}
+                    },
+                    "title": channel.name
+                }
+            })
+        })
+        .collect();
+    serde_json::to_string(&items).unwrap_or_default()
+}
+
+/// NewPipe subscriptions JSON export.
+pub fn export_newpipe_json(channels: &[Channel]) -> String {
+    let items: Vec<Value> = channels
+        .iter()
+        .map(|channel| {
+            json!({
+                "service_id": 0,
+                "url": format!("https://www.youtube.com/channel/{}", channel.id),
+                "name": channel.name
+            })
+        })
+        .collect();
+    serde_json::to_string(&json!({
+        "app_version": "0.19.8",
+        "app_version_int": 953,
+        "subscriptions": items
+    }))
+    .unwrap_or_default()
+}
+
+/// Legacy-compatible profiles `.db` export: one JSON profile document
+/// per line, subscriptions resolved through `channels` for names and
+/// thumbnails. Our own importer (and the legacy app) can read this back.
+pub fn export_profiles_db(profiles: &[Profile], channels: &[Channel]) -> String {
+    let by_id: HashMap<&str, &Channel> = channels.iter().map(|c| (c.id.as_str(), c)).collect();
+    let mut out = String::new();
+    for profile in profiles {
+        let subs: Vec<Value> = profile
+            .channel_ids
+            .iter()
+            .filter_map(|id| by_id.get(id.as_str()))
+            .map(|channel| {
+                json!({
+                    "id": channel.id,
+                    "name": channel.name,
+                    "thumbnail": channel.thumbnail.clone().unwrap_or_default()
+                })
+            })
+            .collect();
+        let doc = json!({
+            "_id": profile.id,
+            "name": profile.name,
+            "bgColor": profile.bg_color,
+            "textColor": profile.text_color,
+            "subscriptions": subs
+        });
+        out.push_str(&serde_json::to_string(&doc).unwrap_or_default());
+        out.push('\n');
+    }
+    out
+}
+
+fn dedup_channels(channels: Vec<Channel>) -> Vec<Channel> {
+    let mut seen = std::collections::HashSet::new();
+    channels
+        .into_iter()
+        .filter(|c| !c.id.is_empty() && seen.insert(c.id.clone()))
+        .collect()
+}
+
+fn attr_value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let needle = format!("{name}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let rest = &tag[start..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+/// Parse an OPML subscription file (outline elements with a
+/// `channel_id=` in their `xmlUrl`).
+fn parse_opml(content: &str) -> Result<Vec<Channel>, String> {
+    let mut channels = Vec::new();
+    let mut rest = content;
+    while let Some(start) = rest.find("<outline") {
+        let tag_end = rest[start..]
+            .find('>')
+            .map(|i| start + i)
+            .unwrap_or(rest.len());
+        let tag = &rest[start..tag_end];
+        if let Some(xml_url) = attr_value(tag, "xmlUrl") {
+            if let Some(id) = xml_url
+                .split("channel_id=")
+                .nth(1)
+                .map(|s| {
+                    s.split(|c: char| c == '&' || c == '"' || c == '\'')
+                        .next()
+                        .unwrap_or("")
+                })
+                .filter(|s| !s.is_empty())
+            {
+                let name = attr_value(tag, "title")
+                    .or_else(|| attr_value(tag, "text"))
+                    .map(xml_unescape)
+                    .unwrap_or_default();
+                channels.push(Channel {
+                    id: id.to_owned(),
+                    name,
+                    thumbnail: None,
+                });
+            }
+        }
+        rest = &rest[tag_end..];
+        if rest.is_empty() {
+            break;
+        }
+    }
+    if channels.is_empty() {
+        return Err("No subscriptions found in OPML file".to_owned());
+    }
+    Ok(dedup_channels(channels))
+}
+
+/// Parse the YouTube CSV subscription format.
+fn parse_csv(content: &str) -> Result<Vec<Channel>, String> {
+    let mut channels = Vec::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("Channel ID") {
+            continue;
+        }
+        let Some(first) = line.find(',') else {
+            continue;
+        };
+        let id = line[..first].trim();
+        if id.is_empty() {
+            continue;
+        }
+        let name = match line[first + 1..].split_once(',') {
+            Some((_, title)) => {
+                let title = title.trim();
+                title
+                    .strip_prefix('"')
+                    .and_then(|t| t.strip_suffix('"'))
+                    .unwrap_or(title)
+                    .replace("\"\"", "\"")
+            }
+            None => String::new(),
+        };
+        channels.push(Channel {
+            id: id.to_owned(),
+            name,
+            thumbnail: None,
+        });
+    }
+    if channels.is_empty() {
+        return Err("No subscriptions found in CSV file".to_owned());
+    }
+    Ok(dedup_channels(channels))
+}
+
+fn channel_from_newpipe(item: &Value) -> Option<Channel> {
+    let url = item.get("url")?.as_str()?;
+    let id = url
+        .split("/channel/")
+        .nth(1)?
+        .split(|c: char| c == '/' || c == '?' || c == '&')
+        .next()
+        .filter(|s| !s.is_empty())?;
+    Some(Channel {
+        id: id.to_owned(),
+        name: item
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        thumbnail: None,
+    })
+}
+
+fn channels_from_json_value(value: &Value) -> Vec<Channel> {
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| {
+                let snippet = item.get("snippet");
+                let id = snippet
+                    .and_then(|s| s.get("channelId"))
+                    .and_then(Value::as_str)
+                    .or_else(|| item.get("id").and_then(Value::as_str))
+                    .or_else(|| item.get("channelId").and_then(Value::as_str))?;
+                let name = snippet
+                    .and_then(|s| s.get("title"))
+                    .and_then(Value::as_str)
+                    .or_else(|| item.get("name").and_then(Value::as_str))
+                    .unwrap_or_default();
+                let thumbnail = snippet
+                    .and_then(|s| s.get("thumbnails"))
+                    .and_then(|t| t.get("default"))
+                    .and_then(|t| t.get("url"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                Some(Channel {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    thumbnail,
+                })
+            })
+            .collect(),
+        Value::Object(map) => match map.get("subscriptions").and_then(Value::as_array) {
+            Some(items) => items.iter().filter_map(channel_from_newpipe).collect(),
+            None => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// Parse a subscription file by content/extension: OPML/XML, YouTube
+/// JSON, NewPipe JSON, CSV, or legacy Veytune profiles `.db` (JSONL).
+pub fn parse_subscription_file(content: &str, filename: &str) -> Result<Vec<Channel>, String> {
+    let lower = filename.to_lowercase();
+    let trimmed = content.trim_start();
+    if trimmed.starts_with('<') || lower.ends_with(".opml") || lower.ends_with(".xml") {
+        return parse_opml(content);
+    }
+    if lower.ends_with(".csv") {
+        return parse_csv(content);
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(content) {
+        let channels = channels_from_json_value(&value);
+        if !channels.is_empty() {
+            return Ok(dedup_channels(channels));
+        }
+    }
+    // JSONL profiles (.db): union of every profile's subscriptions.
+    let mut channels = Vec::new();
+    for line in content.lines() {
+        let Ok(doc) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        if let Some(subs) = doc.get("subscriptions").and_then(Value::as_array) {
+            for sub in subs {
+                if let Some(id) = sub.get("id").and_then(Value::as_str) {
+                    channels.push(Channel {
+                        id: id.to_owned(),
+                        name: sub
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        thumbnail: sub
+                            .get("thumbnail")
+                            .and_then(Value::as_str)
+                            .filter(|t| !t.is_empty())
+                            .map(str::to_owned),
+                    });
+                }
+            }
+        }
+    }
+    let channels = dedup_channels(channels);
+    if channels.is_empty() {
+        return Err("No subscriptions found in file".to_owned());
+    }
+    Ok(channels)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,6 +1060,107 @@ mod tests {
             data.settings_hint.active_profile.as_deref(),
             Some("allChannels")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replays_push_pull_subscription_updates() {
+        // Legacy subscribe/unsubscribe appends $push/$pull operator lines
+        // (see src/datastores/handlers/base.js); they must replay, not skip.
+        let mut replay = NedbReplay::default();
+        replay.replay(
+            "{\"_id\":\"mainProfile\",\"name\":\"All Channels\",\"subscriptions\":[{\"id\":\"UC1111111111111111111\",\"name\":\"One\"}]}\n\
+             {\"_id\":\"mainProfile\",\"$push\":{\"subscriptions\":{\"id\":\"UC2222222222222222222\",\"name\":\"Two\"}}}\n\
+             {\"_id\":\"mainProfile\",\"$push\":{\"subscriptions\":{\"$each\":[{\"id\":\"UC3333333333333333333\",\"name\":\"Three\"}]}}}\n\
+             {\"_id\":\"mainProfile\",\"$pull\":{\"subscriptions\":{\"id\":\"UC1111111111111111111\"}}}\n\
+             {\"_id\":\"mainProfile\",\"$addToSet\":{\"subscriptions\":{\"id\":\"UC2222222222222222222\",\"name\":\"Two\"}}}\n",
+        );
+        assert_eq!(replay.skipped_operator_lines, 0);
+        let docs = replay.into_docs();
+        assert_eq!(docs.len(), 1);
+        let ids: Vec<&str> = docs[0]["subscriptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["id"].as_str())
+            .collect();
+        assert_eq!(ids, ["UC2222222222222222222", "UC3333333333333333333"]);
+    }
+
+    #[test]
+    fn operator_updates_apply_to_playlists_and_missing_docs_skip() {
+        let mut replay = NedbReplay::default();
+        replay.replay(
+            "{\"_id\":\"pl1\",\"title\":\"Favs\",\"videos\":[{\"videoId\":\"v1\"},{\"videoId\":\"v2\"}]}\n\
+             {\"_id\":\"pl1\",\"$pull\":{\"videos\":{\"videoId\":\"v1\"}}}\n\
+             {\"_id\":\"pl1\",\"$push\":{\"videos\":{\"videoId\":\"v3\"}}}\n\
+             {\"_id\":\"ghost\",\"$push\":{\"videos\":{\"videoId\":\"vx\"}}}\n\
+             {\"_id\":\"pl1\",\"$set\":{\"title\":\"Favorites\"}}\n",
+        );
+        // The ghost update targets a missing doc: counted, not created.
+        assert_eq!(replay.skipped_operator_lines, 1);
+        let docs = replay.into_docs();
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0]["title"], "Favorites");
+        let ids: Vec<&str> = docs[0]["videos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["videoId"].as_str())
+            .collect();
+        assert_eq!(ids, ["v2", "v3"]);
+    }
+
+    #[test]
+    fn subscription_export_import_roundtrips() {
+        let channels = vec![
+            Channel {
+                id: "UCaaaaaaaaaaaaaaaaaaaa".to_owned(),
+                name: "A & B <Test>".to_owned(),
+                thumbnail: Some("https://example.com/a.jpg".to_owned()),
+            },
+            Channel {
+                id: "UCbbbbbbbbbbbbbbbbbbbb".to_owned(),
+                name: "Second".to_owned(),
+                thumbnail: None,
+            },
+        ];
+        // OPML: escaping + parse back.
+        let opml = export_opml(&channels);
+        assert!(opml.contains("&amp;"));
+        let parsed = parse_subscription_file(&opml, "subs.opml").unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, "A & B <Test>");
+        assert_eq!(parsed[1].id, "UCbbbbbbbbbbbbbbbbbbbb");
+        // YouTube JSON.
+        let parsed = parse_subscription_file(&export_youtube_json(&channels), "subs.json").unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed[0].thumbnail.as_deref(),
+            Some("https://example.com/a.jpg")
+        );
+        // CSV.
+        let parsed = parse_subscription_file(&export_csv(&channels), "subs.csv").unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, "A & B <Test>");
+        // NewPipe JSON.
+        let parsed =
+            parse_subscription_file(&export_newpipe_json(&channels), "newpipe.json").unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[1].name, "Second");
+        // Veytune .db (profiles JSONL) through the real importer.
+        let profiles = vec![Profile {
+            id: "allChannels".to_owned(),
+            name: "All Channels".to_owned(),
+            channel_ids: channels.iter().map(|c| c.id.clone()).collect(),
+            ..Profile::default()
+        }];
+        let db = export_profiles_db(&profiles, &channels);
+        let dir = fixture_dir(&[("profiles.db", &db)]);
+        let data = import_from(&dir).unwrap();
+        assert_eq!(data.report.subscription_count, 2);
+        assert_eq!(data.report.skipped_operator_lines, 0);
+        assert_eq!(data.channels[0].name, "A & B <Test>");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

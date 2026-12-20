@@ -28,10 +28,10 @@ pub struct Settings {
     pub dearrow: bool,
     /// Use an Invidious instance instead of yt-dlp for search/feed fetching.
     pub invidious_enabled: bool,
-    /// Experimental: embedded youtubei.js (Deno via rustyscript) for
-    /// search, URL resolution, and comments instead of yt-dlp. Off by
-    /// default; any failure falls back to yt-dlp. Playback/downloads
-    /// always use yt-dlp. Adds ~62MB to the binary (V8).
+    /// Embedded youtubei.js (Deno via rustyscript) for search, URL
+    /// resolution, and comments instead of yt-dlp. On by default; any
+    /// failure falls back to yt-dlp. Playback/downloads always use
+    /// yt-dlp. Adds ~62MB to the binary (V8).
     pub ytjs_enabled: bool,
     /// Invidious instance host (e.g. `inv.nadeko.net`); used only when enabled.
     pub invidious_instance: String,
@@ -58,7 +58,7 @@ impl Default for Settings {
             caption_lang: String::new(),
             dearrow: false,
             invidious_enabled: false,
-            ytjs_enabled: false,
+            ytjs_enabled: true,
             invidious_instance: String::new(),
             quality_override: "auto".to_owned(),
             performance: "balanced".to_owned(),
