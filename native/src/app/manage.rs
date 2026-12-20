@@ -392,6 +392,19 @@ impl VeytuneApp {
                 .size(9.0)
                 .color(Color32::from_gray(140)),
         );
+        ui.horizontal(|ui| {
+            ui.label("UI scale:");
+            ui.add(
+                egui::Slider::new(&mut self.settings.ui_scale, 0.7..=1.6)
+                    .suffix("×")
+                    .step_by(0.05),
+            );
+            ui.label(
+                RichText::new("(fonts & interface; applies live, Save persists)")
+                    .size(9.0)
+                    .color(Color32::from_gray(140)),
+            );
+        });
         ui.add_space(8.0);
         ui.checkbox(
             &mut self.settings.sponsorblock,

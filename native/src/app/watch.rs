@@ -89,6 +89,20 @@ impl VeytuneApp {
         let avail = ui.available_width();
         let stacked = avail < 900.0;
         let left_w = if stacked { avail } else { avail * 0.67 };
+        // Player display size: 16:9 from the column width, capped at
+        // 1280px wide (ultrawide) and shrunk to fit the pane height
+        // while keeping a minimum strip below for title/comments,
+        // then centered in the column. The embed capture reads the
+        // actual allocated rect, so geometry stays exact at any ratio.
+        let pane_h = ui.available_rect_before_wrap().height();
+        let mut disp_w = left_w.min(1280.0);
+        let mut disp_h = disp_w * 9.0 / 16.0;
+        let max_disp_h = (pane_h - 40.0 - 140.0).max(120.0);
+        if disp_h > max_disp_h {
+            disp_h = max_disp_h;
+            disp_w = disp_h * 16.0 / 9.0;
+        }
+        let disp_off = ((left_w - disp_w) / 2.0).max(0.0);
         let mut captured_rect: Option<(i32, i32, u32, u32)> = None;
         // Logical rect of the pinned-player control strip (screen coords),
         // set during capture when the player is pinned under the header;
@@ -99,9 +113,17 @@ impl VeytuneApp {
             ui.vertical(|ui| {
                 // Main column: player area, title, channel/action row, description.
                 ui.set_width(left_w);
-                let thumb_h = left_w * 9.0 / 16.0;
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::Vec2::new(left_w, thumb_h), egui::Sense::hover());
+                let (rect, _) = ui
+                    .horizontal(|ui| {
+                        if disp_off > 0.5 {
+                            ui.add_space(disp_off);
+                        }
+                        ui.allocate_exact_size(
+                            egui::Vec2::new(disp_w, disp_h),
+                            egui::Sense::hover(),
+                        )
+                    })
+                    .inner;
                 {
                     // Physical-pixel rect for the X11 embed child.
                     // Convert with pixels_per_point(): that is the scale
@@ -580,9 +602,9 @@ impl VeytuneApp {
         // Pane heights are allocated explicitly: a ScrollArea inside
         // flow layout here sizes from available space, which starved
         // both panes (rail empty, center viewport a sliver). The
-        // player block is thumb_h + controls row (~34px incl. spacing).
+        // player block is disp_h + controls row (~34px incl. spacing).
         let pane = ui.available_rect_before_wrap();
-        let player_h = left_w * 9.0 / 16.0 + 40.0;
+        let player_h = disp_h + 40.0;
         let below_h = (pane.height() - player_h).max(60.0);
         if stacked {
             // Player fixed at top; title/comments and the rail share

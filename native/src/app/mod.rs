@@ -1926,6 +1926,7 @@ impl eframe::App for VeytuneApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        ctx.set_zoom_factor(self.settings.ui_scale.clamp(0.7, 1.6));
         self.receive_background_events(ctx);
         // Embedded fullscreen: the app window itself goes fullscreen and
         // only the video surface is drawn (mpv's own fullscreen property

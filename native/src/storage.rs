@@ -41,6 +41,9 @@ pub struct Settings {
     /// Player performance preset: `"balanced"`, `"lowcpu"`, or `"quality"`
     /// (see `player::performance_args`).
     pub performance: String,
+    /// UI scale (fonts & interface), applied via egui zoom. 1.0 =
+    /// default; clamped to 0.7..=1.6 when applied.
+    pub ui_scale: f32,
 }
 
 fn default_max_height() -> u32 {
@@ -62,6 +65,7 @@ impl Default for Settings {
             invidious_instance: String::new(),
             quality_override: "auto".to_owned(),
             performance: "balanced".to_owned(),
+            ui_scale: 1.0,
         }
     }
 }
@@ -661,6 +665,7 @@ mod tests {
         assert!(!settings.sponsorblock);
         assert_eq!(settings.active_profile, "allChannels");
         assert_eq!(settings.caption_lang, "");
+        assert_eq!(settings.ui_scale, 1.0);
         // schema_version comes from `#[serde(default)]` on the struct, i.e. 0
         // for a pre-versioning file — acceptable sentinel for "legacy".
     }
