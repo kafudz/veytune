@@ -11,21 +11,27 @@
 //! NOT done here (yt-dlp uses an external Deno/Node runtime for that).
 
 use crate::model::{Comment, Video};
+#[cfg(feature = "embedded-js")]
 use crate::storage;
 use crate::ytdlp::YtDlp;
+#[cfg(feature = "embedded-js")]
 use rustyscript::{Module, ModuleHandle, Runtime, RuntimeOptions};
+#[cfg(feature = "embedded-js")]
 use serde_json::{json, Value as JsonValue};
 use std::sync::{
     atomic::AtomicBool,
     mpsc::{Receiver, Sender},
 };
+#[cfg(feature = "embedded-js")]
 use std::time::Duration;
 
 /// youtubei.js single-file browser bundle (deps inlined), written to
 /// the private runtime dir on first use and imported by the driver.
+#[cfg(feature = "embedded-js")]
 const BUNDLE: &str = include_str!("../assets/youtubei.bundle.js");
 
 /// Driver module: thin async wrappers returning plain JSON-able data.
+#[cfg(feature = "embedded-js")]
 const DRIVER: &str = r#"
 import { Innertube, UniversalCache } from "./youtubei.bundle.js";
 
@@ -194,11 +200,13 @@ pub enum YtJsJob {
     },
 }
 
+#[cfg(feature = "embedded-js")]
 struct Session {
     runtime: Runtime,
     module: ModuleHandle,
 }
 
+#[cfg(feature = "embedded-js")]
 fn write_bundle(dir: &std::path::Path) -> Result<(), String> {
     let bundle_path = dir.join("youtubei.bundle.js");
     let stale = std::fs::metadata(&bundle_path)
@@ -211,6 +219,7 @@ fn write_bundle(dir: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "embedded-js")]
 fn ensure_session(slot: &mut Option<Session>) -> Result<&mut Session, String> {
     if slot.is_none() {
         let dir = storage::private_runtime_dir()
@@ -236,9 +245,10 @@ fn ensure_session(slot: &mut Option<Session>) -> Result<&mut Session, String> {
             module: handle,
         });
     }
-    Ok(slot.as_mut().expect("session just created"))
+    slot.as_mut().ok_or_else(|| "JS session missing".to_owned())
 }
 
+#[cfg(feature = "embedded-js")]
 fn call(session: &mut Session, name: &str, args: JsonValue) -> Result<JsonValue, String> {
     session
         .runtime
@@ -246,6 +256,7 @@ fn call(session: &mut Session, name: &str, args: JsonValue) -> Result<JsonValue,
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "embedded-js")]
 fn video_from_json(v: &JsonValue) -> Option<Video> {
     let id = v.get("id")?.as_str()?;
     if id.is_empty() {
@@ -281,6 +292,7 @@ fn video_from_json(v: &JsonValue) -> Option<Video> {
     })
 }
 
+#[cfg(feature = "embedded-js")]
 fn comment_from_json(v: &JsonValue) -> Option<Comment> {
     let text = v.get("text")?.as_str()?;
     Some(Comment {
@@ -313,6 +325,7 @@ fn fallback_search(
     .map_err(|error| error.to_string())
 }
 
+#[cfg(feature = "embedded-js")]
 fn search_with_session(
     session: &mut Session,
     query: &str,
@@ -333,6 +346,7 @@ fn search_with_session(
     Ok(items.iter().filter_map(video_from_json).collect())
 }
 
+#[cfg(feature = "embedded-js")]
 /// Worker thread entry: owns the JS runtime for its whole lifetime.
 pub fn run_worker(rx: Receiver<YtJsJob>) {
     let mut session: Option<Session> = None;
@@ -416,10 +430,52 @@ pub fn run_worker(rx: Receiver<YtJsJob>) {
     }
 }
 
+#[cfg(not(feature = "embedded-js"))]
+pub fn run_worker(rx: Receiver<YtJsJob>) {
+    // Slim build (no embedded JS): every job takes the yt-dlp path.
+    while let Ok(job) = rx.recv() {
+        match job {
+            YtJsJob::Search {
+                generation,
+                query,
+                url,
+                cancel,
+                ytdlp,
+                reply,
+            } => {
+                let _ = reply.send((
+                    generation,
+                    fallback_search(&ytdlp, &query, url.as_deref(), &cancel),
+                ));
+            }
+            YtJsJob::Comments {
+                video_id,
+                url,
+                ytdlp,
+                reply,
+            } => {
+                let result = ytdlp.comments(&url, 20).map_err(|e| e.to_string());
+                let _ = reply.send((video_id, result));
+            }
+            YtJsJob::ChannelVideos {
+                channel_id,
+                ytdlp,
+                reply,
+            } => {
+                let result = ytdlp
+                    .channel_videos(&channel_id, 30)
+                    .map_err(|e| e.to_string());
+                let _ = reply.send((channel_id, result));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(feature = "embedded-js")]
     #[test]
     fn video_mapping_tolerates_missing_fields() {
         let v = json!({
@@ -448,6 +504,7 @@ mod tests {
         assert!(video_from_json(&json!({ "title": "no id" })).is_none());
     }
 
+    #[cfg(feature = "embedded-js")]
     #[test]
     fn comment_mapping() {
         let c = json!({ "author": "@someone", "text": "great video", "likes": 42 });

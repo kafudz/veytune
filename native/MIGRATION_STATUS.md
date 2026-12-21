@@ -44,7 +44,7 @@ Export/import of the native format, community posts, keyboard shortcuts beyond E
 
 1. Stabilize the Rust application and add CI builds/tests on Linux, Windows, and macOS. *(GitLab CI added (`.gitlab-ci.yml`): fmt/test/clippy/release-build jobs, all green on the hosted Linux pipeline; tag pipelines publish the binary to the generic package registry + a GitLab Release (not yet exercised). Windows/macOS jobs pending.)*
 2. Design versioned native data models and a read-only NeDB importer; verify record counts and preserve backups. *(Done for all six stores; `library.json` schema v2 with back-compatible loading.)*
-3. Port the remaining settings, profiles, playlists and subscription feeds with import/export tests. *(Feeds: legacy cache imported; “Refresh feeds” does one sequential yt-dlp call per subscribed channel on a worker thread and persists into the cache — 58 channels is minutes, not seconds, hence cache-first. Parallelising (bounded workers) or an Invidious feed path remain open if refresh latency hurts.)*
+3. Port the remaining settings, profiles, playlists and subscription feeds with import/export tests. *(Feeds: legacy cache imported; “Refresh feeds” fetches each subscribed channel with bounded parallelism (4 workers pulling from a shared index — ~30s for 58 channels) and persists into the cache, hence cache-first display. An Invidious feed path exists behind its toggle.)*
 4. Add channel pages, comments, DeArrow, and other user-facing features; decide on playlist editing UI.
 5. Revisit the player decision (above) once parity work no longer blocks on it.
 6. Only after feature parity and data-migration validation, consider changing the default package and removing Electron/Vue code.

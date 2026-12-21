@@ -10,6 +10,13 @@ repository = "https://github.com/kafudz/veytune"
 name = "veytune"
 path = "src/main.rs"
 
+[features]
+default = ["embedded-js"]
+# Embedded youtubei.js backend (rustyscript/V8). Disable with
+# --no-default-features for a slim build (~10MB vs ~82MB) that uses
+# yt-dlp for search/comments/URLs unconditionally.
+embedded-js = ["dep:rustyscript"]
+
 [dependencies]
 anyhow = "1.0"
 dirs = "6.0"
@@ -21,11 +28,16 @@ raw-window-handle = "0.6"
 x11rb = "0.13"
 libc = "0.2"
 sha2 = "0.10"
+# Pinned: rustyscript's swc_common (9.2.0) imports serde::__private,
+# removed in serde >= 1.0.220 — builds fail on newer serde. Revisit
+# when rustyscript updates its swc stack; security fixes since
+# 1.0.219 are tracked there. (Slim --no-default-features builds do
+# not need this pin but share the lockfile.)
 serde = { version = "=1.0.219", features = ["derive"] }
 serde_json = "1.0"
-# Experimental embedded-JS backend (Settings toggle, off by default):
-# runs the youtubei.js browser bundle in-process via Deno/V8.
-rustyscript = { version = "0.12.3", features = ["web"] }
+# Embedded-JS backend (see [features] above): runs the youtubei.js
+# browser bundle in-process via Deno/V8.
+rustyscript = { version = "0.12.3", features = ["web"], optional = true }
 url = "2.5"
 
 [profile.release]

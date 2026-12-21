@@ -696,13 +696,15 @@ impl VeytuneApp {
                                 let quality_label =
                                     Self::quality_button_label(&self.settings.quality_override);
                                 let quality_open = self.quality_open;
-                                pinned_actions = Self::draw_pinned_controls(
-                                    self.player.as_mut().expect("checked is_some above"),
-                                    pip_active,
-                                    quality_open,
-                                    &quality_label,
-                                    ui,
-                                );
+                                if let Some(session) = self.player.as_mut() {
+                                    pinned_actions = Self::draw_pinned_controls(
+                                        session,
+                                        pip_active,
+                                        quality_open,
+                                        &quality_label,
+                                        ui,
+                                    );
+                                }
                             });
                     });
                 player_actions = Some(pinned_actions);

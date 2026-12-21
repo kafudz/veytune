@@ -124,7 +124,9 @@ fn set_path(root: &mut Value, parts: &[&str], value: Value) {
     if !root.is_object() {
         *root = Value::Object(serde_json::Map::new());
     }
-    let obj = root.as_object_mut().expect("just ensured object");
+    let Some(obj) = root.as_object_mut() else {
+        return;
+    };
     if parts.len() == 1 {
         obj.insert(parts[0].to_owned(), value);
         return;

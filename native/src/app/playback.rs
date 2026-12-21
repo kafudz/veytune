@@ -327,7 +327,7 @@ impl VeytuneApp {
         quality_label: &str,
         ui: &mut egui::Ui,
     ) -> PlayerActions {
-        if session.is_none() {
+        let Some(session) = session else {
             // Normal (stopped) mode: keep the toolbar present but disabled,
             // so the layout doesn't jump when playback starts/stops.
             ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 4.0);
@@ -357,8 +357,7 @@ impl VeytuneApp {
                 );
             });
             return PlayerActions::default();
-        }
-        let session = session.expect("checked is_some above");
+        };
         let mut stop_clicked = false;
         let mut pip_toggle = false;
         let mut perf_toggle = false;
@@ -951,5 +950,18 @@ impl VeytuneApp {
                 );
             });
         self.apply_player_actions(ctx, actions);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quality_button_labels() {
+        assert_eq!(VeytuneApp::quality_button_label("auto"), "HD");
+        assert_eq!(VeytuneApp::quality_button_label("1080"), "1080p");
+        assert_eq!(VeytuneApp::quality_button_label("720"), "720p");
+        assert_eq!(VeytuneApp::quality_button_label("audio"), "audio");
     }
 }
