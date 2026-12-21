@@ -38,6 +38,19 @@ enum Tab {
     Watch,
     Channel,
 }
+/// Pop-up file chooser state (Settings subscription export/import).
+enum FileChooserMode {
+    Export(importer::SubscriptionExport),
+    Import,
+}
+
+struct FileChooser {
+    mode: FileChooserMode,
+    dir: PathBuf,
+    name_edit: String,
+    selected: Option<PathBuf>,
+}
+
 struct DownloadTask {
     id: u64,
     video_id: String,
@@ -521,6 +534,7 @@ pub struct VeytuneApp {
     delete_confirm: Option<String>,
     invidious_instance_edit: String,
     subscriptions_import_path_edit: String,
+    file_chooser: Option<FileChooser>,
     music_feed: CategoryFeed,
     gaming_feed: CategoryFeed,
     movies_feed: CategoryFeed,
@@ -882,6 +896,7 @@ impl VeytuneApp {
             delete_confirm: None,
             invidious_instance_edit,
             subscriptions_import_path_edit: String::new(),
+            file_chooser: None,
             music_feed: CategoryFeed::default(),
             gaming_feed: CategoryFeed::default(),
             movies_feed: CategoryFeed::default(),
@@ -1085,43 +1100,29 @@ impl VeytuneApp {
         }
     }
 
-    /// Write the active profile's subscriptions to the download
-    /// directory in the requested format (see `importer`).
-    fn export_subscriptions(&mut self, kind: importer::SubscriptionExport) {
+    /// Write the active profile's subscriptions to `path` in the
+    /// requested format (see `importer`).
+    fn export_subscriptions_to(&mut self, kind: importer::SubscriptionExport, path: PathBuf) {
         let channels = self.active_channels();
         if channels.is_empty() {
             self.error_message = Some("No subscriptions to export".to_owned());
             return;
         }
-        let date = today_civil_string();
-        let (filename, contents) = match kind {
-            importer::SubscriptionExport::Opml => (
-                format!("veytune-subscriptions-{date}.opml"),
-                importer::export_opml(&channels),
-            ),
-            importer::SubscriptionExport::YoutubeJson => (
-                format!("veytune-subscriptions-{date}.json"),
-                importer::export_youtube_json(&channels),
-            ),
-            importer::SubscriptionExport::Csv => (
-                format!("veytune-subscriptions-{date}.csv"),
-                importer::export_csv(&channels),
-            ),
-            importer::SubscriptionExport::NewPipeJson => (
-                format!("newpipe-subscriptions-{date}.json"),
-                importer::export_newpipe_json(&channels),
-            ),
-            importer::SubscriptionExport::VeytuneDb => (
-                format!("veytune-subscriptions-{date}.db"),
-                importer::export_profiles_db(&self.library.profiles, &self.library.subscriptions),
-            ),
+        let contents = match kind {
+            importer::SubscriptionExport::Opml => importer::export_opml(&channels),
+            importer::SubscriptionExport::YoutubeJson => importer::export_youtube_json(&channels),
+            importer::SubscriptionExport::Csv => importer::export_csv(&channels),
+            importer::SubscriptionExport::NewPipeJson => importer::export_newpipe_json(&channels),
+            importer::SubscriptionExport::VeytuneDb => {
+                importer::export_profiles_db(&self.library.profiles, &self.library.subscriptions)
+            }
         };
-        let dir = self.export_dir();
-        if let Err(error) = std::fs::create_dir_all(&dir) {
-            self.error_message = Some(format!("Could not create export directory: {error}"));
-            return;
+        if let Some(parent) = path.parent() {
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                self.error_message = Some(format!("Could not create export directory: {error}"));
+                return;
+            }
         }
-        let path = dir.join(&filename);
         match std::fs::write(&path, contents) {
             Ok(()) => {
                 self.status_message = format!(
