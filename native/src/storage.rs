@@ -1,4 +1,6 @@
-use crate::model::{Channel, FeedVideo, HistoryEntry, Playlist, Profile, SearchHistoryEntry};
+use crate::model::{
+    Channel, CommunityPost, FeedVideo, HistoryEntry, Playlist, Profile, SearchHistoryEntry,
+};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, path::PathBuf};
@@ -179,6 +181,9 @@ pub struct LibraryState {
     /// Channel ID -> cached feed videos (legacy `subscription-cache.db`
     /// `videos`, plus videos fetched from yt-dlp channel pages).
     pub feed_cache: std::collections::BTreeMap<String, Vec<FeedVideo>>,
+    /// Community posts from the legacy subscription cache, newest first.
+    #[serde(default)]
+    pub community_posts: Vec<CommunityPost>,
 }
 
 /// Counts of records actually added by a merge (for user feedback).
@@ -190,6 +195,7 @@ pub struct MergeStats {
     pub playlists: usize,
     pub search_history: usize,
     pub feed_videos: usize,
+    pub community_posts: usize,
 }
 
 impl LibraryState {
@@ -424,6 +430,18 @@ impl LibraryState {
         for (channel_id, videos) in data.feed_cache {
             stats.feed_videos += self.merge_feed(&channel_id, videos);
         }
+        for post in data.community_posts {
+            if !self
+                .community_posts
+                .iter()
+                .any(|p| p.post_id == post.post_id)
+            {
+                self.community_posts.push(post);
+                stats.community_posts += 1;
+            }
+        }
+        self.community_posts
+            .sort_by_key(|p| std::cmp::Reverse(p.published_ms.unwrap_or(0)));
 
         self.history
             .sort_by_key(|h| std::cmp::Reverse(h.time_watched));

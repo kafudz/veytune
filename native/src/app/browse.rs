@@ -9,6 +9,7 @@ impl VeytuneApp {
         let mut go_feed = false;
         let mut go_library = false;
         let mut toggle_sidebar = false;
+        let mut new_window = false;
         egui::TopBottomPanel::top("header")
             .frame(
                 egui::Frame::default()
@@ -143,10 +144,20 @@ impl VeytuneApp {
                     {
                         go_feed = true;
                     }
+                    if right
+                        .add(egui::Button::new("⧉").fill(Color32::TRANSPARENT))
+                        .on_hover_text("Open new window")
+                        .clicked()
+                    {
+                        new_window = true;
+                    }
                 }
             });
         if toggle_sidebar {
             self.sidebar_collapsed = !self.sidebar_collapsed;
+        }
+        if new_window {
+            self.spawn_new_window();
         }
         if go_feed {
             self.current_tab = Tab::Feed;
@@ -193,6 +204,7 @@ impl VeytuneApp {
                     self.sidebar_item(ui, collapsed, Tab::History, "◷", "History");
                     self.sidebar_item(ui, collapsed, Tab::Downloads, "↓", "Downloads");
                     self.sidebar_item(ui, collapsed, Tab::Library, "▤", "Library");
+                    self.sidebar_item(ui, collapsed, Tab::Posts, "✉", "Posts");
                     ui.separator();
                     self.sidebar_item(ui, collapsed, Tab::Settings, "⚙", "Settings");
                     if self.player.is_some() {
@@ -759,6 +771,166 @@ impl VeytuneApp {
             } else {
                 self.subscribe(channel_id.clone(), name.clone());
             }
+        }
+    }
+
+    /// Community posts from subscribed channels (legacy cache import;
+    /// live fetching is unavailable — YouTube restricts community-tab
+    /// extraction, so this page is cache-backed like the feed).
+    pub(super) fn draw_posts(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Community posts").size(14.0).strong());
+        ui.label(
+            RichText::new(
+                "Latest posts from subscribed channels (imported legacy cache — use Settings → Import legacy to fill this page).",
+            )
+            .size(9.0)
+            .color(Color32::from_gray(140)),
+        );
+        ui.add_space(10.0);
+        if self.library.community_posts.is_empty() {
+            ui.label("No community posts cached yet.");
+            return;
+        }
+        let posts = self.library.community_posts.clone();
+        let mut thumb_reqs: Vec<(String, String)> = Vec::new();
+        for post in &posts {
+            for (i, url) in post.image_urls.iter().enumerate() {
+                let key = if i == 0 {
+                    post.post_id.clone()
+                } else {
+                    format!("{}#{i}", post.post_id)
+                };
+                thumb_reqs.push((key, url.clone()));
+            }
+        }
+        self.request_thumbnails(ui.ctx(), &thumb_reqs);
+        let mut open_video: Option<Video> = None;
+        for post in &posts {
+            let expanded = self.expanded_posts.contains(&post.post_id);
+            egui::Frame::default()
+                .fill(Color32::from_rgb(24, 25, 30))
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 44, 52)))
+                .corner_radius(egui::CornerRadius::same(6))
+                .inner_margin(egui::Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        draw_avatar(ui, &post.author, 32.0);
+                        ui.add_space(8.0);
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(post.author.clone()).size(11.5).strong());
+                            let mut meta = String::new();
+                            if let Some(ms) = post.published_ms {
+                                meta.push_str(&age_label(ms / 1000));
+                            }
+                            if let Some(v) = post.vote_count {
+                                if !meta.is_empty() {
+                                    meta.push_str(" · ");
+                                }
+                                meta.push_str(&format!("{v} votes"));
+                            }
+                            if let Some(c) = post.comment_count {
+                                if !meta.is_empty() {
+                                    meta.push_str(" · ");
+                                }
+                                meta.push_str(&format!("{c} comments"));
+                            }
+                            if !meta.is_empty() {
+                                ui.label(
+                                    RichText::new(meta).size(9.0).color(Color32::from_gray(160)),
+                                );
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    let text = if expanded {
+                        post.text.clone()
+                    } else {
+                        let mut lines = post.text.lines();
+                        let head: Vec<&str> = lines.by_ref().take(6).collect();
+                        let joined = head.join("\n");
+                        if lines.next().is_some() {
+                            format!("{joined}\n…")
+                        } else {
+                            joined
+                        }
+                    };
+                    ui.label(RichText::new(text).size(10.0));
+                    let image_keys: Vec<String> = post
+                        .image_urls
+                        .iter()
+                        .enumerate()
+                        .map(|(i, _)| {
+                            if i == 0 {
+                                post.post_id.clone()
+                            } else {
+                                format!("{}#{i}", post.post_id)
+                            }
+                        })
+                        .collect();
+                    let shown_count = if expanded {
+                        image_keys.len()
+                    } else {
+                        image_keys.len().min(1)
+                    };
+                    for key in &image_keys[..shown_count] {
+                        if let Some((tex, size)) = self.thumbnails.get(key) {
+                            ui.add_space(6.0);
+                            let avail_w = ui.available_width().min(560.0);
+                            let aspect = size.x / size.y.max(1.0);
+                            let w = avail_w.min(300.0 * aspect);
+                            let h = w / aspect;
+                            let (rect, _) =
+                                ui.allocate_exact_size(egui::Vec2::new(w, h), egui::Sense::hover());
+                            ui.painter().image(
+                                tex.id(),
+                                rect,
+                                cover_uv(*size, rect),
+                                Color32::WHITE,
+                            );
+                        }
+                    }
+                    if !post.poll_options.is_empty() {
+                        ui.add_space(6.0);
+                        let total = post
+                            .poll_total_votes
+                            .map(|t| format!(" · {t} votes"))
+                            .unwrap_or_default();
+                        ui.label(RichText::new(format!("Poll{total}")).size(10.0).strong());
+                        for opt in &post.poll_options {
+                            ui.label(format!("• {opt}"));
+                        }
+                    }
+                    if let Some(vid) = &post.video_id {
+                        ui.add_space(6.0);
+                        if ui.small_button("▶ Watch video").clicked() {
+                            open_video = Some(Video {
+                                id: vid.clone(),
+                                title: post.text.lines().next().unwrap_or_default().to_owned(),
+                                uploader: post.author.clone(),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                    let expandable = post.text.lines().count() > 6 || post.image_urls.len() > 1;
+                    if expandable {
+                        ui.add_space(4.0);
+                        if ui
+                            .small_button(if expanded { "Show less" } else { "Show more" })
+                            .clicked()
+                        {
+                            if expanded {
+                                self.expanded_posts.remove(&post.post_id);
+                            } else {
+                                self.expanded_posts.insert(post.post_id.clone());
+                            }
+                        }
+                    }
+                });
+            ui.add_space(10.0);
+        }
+        if let Some(video) = open_video {
+            self.open_watch(video, vec![]);
         }
     }
 

@@ -47,6 +47,36 @@ pub struct Comment {
     pub time: Option<i64>,
 }
 
+/// One community post from the legacy subscription cache
+/// (`communityPosts` in `subscription-cache.db`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct CommunityPost {
+    pub post_id: String,
+    pub channel_id: String,
+    pub author: String,
+    #[serde(default)]
+    pub author_thumbnail: Option<String>,
+    pub text: String,
+    /// Unix milliseconds, when provided.
+    #[serde(default)]
+    pub published_ms: Option<i64>,
+    #[serde(default)]
+    pub vote_count: Option<u64>,
+    #[serde(default)]
+    pub comment_count: Option<u64>,
+    /// Image URLs (image/multiImage posts), in display order.
+    #[serde(default)]
+    pub image_urls: Vec<String>,
+    /// Poll option texts (poll posts).
+    #[serde(default)]
+    pub poll_options: Vec<String>,
+    #[serde(default)]
+    pub poll_total_votes: Option<u64>,
+    /// Linked video ID (video posts).
+    #[serde(default)]
+    pub video_id: Option<String>,
+}
+
 /// Legacy profile (`profiles.db`): a named set of subscribed channel IDs.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Profile {

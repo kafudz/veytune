@@ -9,16 +9,63 @@ mod ytdlp;
 mod ytjs;
 
 fn main() -> eframe::Result<()> {
+    // Optional startup page for spawned windows / manual launches:
+    // `--tab <name>` and/or `--video <id>`.
+    let mut start_tab = None;
+    let mut start_video = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--tab" => {
+                start_tab = args.next().and_then(|v| app::Tab::from_name(&v));
+            }
+            "--video" => {
+                start_video = args.next();
+            }
+            _ => {}
+        }
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui_viewport(),
         ..Default::default()
     };
 
-    eframe::run_native(
-        "Veytune",
-        options,
-        Box::new(|creation_context| Ok(Box::new(app::VeytuneApp::new(creation_context)))),
-    )
+    // winit 0.30 X11 has a close-path race: after WM_DELETE destroys
+    // the window, a queued motion event queries its coordinates and
+    // unwraps an Err (TranslateCoordinates panic) — observed on plain
+    // window close in this app, with or without spawned windows.
+    // Swallow exactly that teardown panic (the app is exiting anyway);
+    // anything else unwinds as a real crash.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        eframe::run_native(
+            "Veytune",
+            options,
+            Box::new(move |creation_context| {
+                let mut app = app::VeytuneApp::new(creation_context);
+                app.apply_initial_page(start_tab, start_video);
+                Ok(Box::new(app))
+            }),
+        )
+    }));
+    match result {
+        Ok(result) => result,
+        Err(payload) => {
+            let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                s.to_string()
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                String::new()
+            };
+            if msg.contains("TranslateCoordinates") {
+                eprintln!("veytune: ignoring winit X11 window-close race");
+                Ok(())
+            } else {
+                std::panic::resume_unwind(payload)
+            }
+        }
+    }
 }
 
 fn egui_viewport() -> eframe::egui::ViewportBuilder {

@@ -10,7 +10,7 @@ Veytune is the native rewrite of [FreeTube](https://github.com/FreeTubeApp/FreeT
 
 Modelled on YouTube in the browser (dark theme):
 
-- Collapsible sidebar (Home, Subscriptions, Downloads, Library, Settings) and a centered pill search
+- Collapsible sidebar (Home, Subscriptions, Downloads, Library, Posts, Settings), a centered pill search, and multiple windows via the header ⧉ button (each window is a full app instance with its own player)
 - Home and Subscriptions as thumbnail card grids with duration badges, channel avatars, and compact view/time meta
 - Search results as wide rows, stacking vertically on narrow windows
 - A Watch page: player area fixed at the top of the center pane and fitted to the window at 16:9 (title/comments scroll beneath it, Up-next rail scrolls independently on the right), channel row with Subscribe pill and a clickable channel name that opens the channel page, Download / +List / Share actions, description card with chapters and captions; when playback ends the player closes automatically and returns to the previous tab. Settings includes an interface/font scale slider

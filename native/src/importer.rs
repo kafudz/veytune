@@ -23,7 +23,8 @@
 //! writing, never compacts/migrates them in place.
 
 use crate::model::{
-    Channel, FeedVideo, HistoryEntry, Playlist, PlaylistVideo, Profile, SearchHistoryEntry,
+    Channel, CommunityPost, FeedVideo, HistoryEntry, Playlist, PlaylistVideo, Profile,
+    SearchHistoryEntry,
 };
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
@@ -41,6 +42,7 @@ pub struct ImportReport {
     pub playlist_video_count: usize,
     pub search_history_count: usize,
     pub feed_video_count: usize,
+    pub community_post_count: usize,
     /// Legacy files that did not exist (import continues without them).
     pub missing_files: Vec<String>,
     /// Lines that were not valid JSON (e.g. truncated last line from a crash).
@@ -58,6 +60,7 @@ pub struct ImportData {
     pub playlists: Vec<Playlist>,
     pub search_history: Vec<SearchHistoryEntry>,
     pub feed_cache: std::collections::BTreeMap<String, Vec<FeedVideo>>,
+    pub community_posts: Vec<CommunityPost>,
     /// Portable subset of legacy `settings.db` (everything else — window
     /// bounds, Electron-era keys — is deliberately not ported).
     pub settings_hint: SettingsHint,
@@ -374,6 +377,112 @@ fn load_nedb(dir: &Path, file_name: &str, report: &mut ImportReport) -> Vec<Valu
 /// Import all six legacy stores from `dir` (missing files are reported,
 /// not fatal): profiles (+ subscription union), history, playlists,
 /// search history, subscription cache, and the portable settings subset.
+/// Unescape the HTML entities legacy post text arrives with
+/// (`&apos;`, `&quot;`, `&lt;`, `&gt;`, decimal numeric refs; `&amp;`
+/// last so `&amp;lt;` stays literal text).
+fn unescape_html(text: &str) -> String {
+    let mut out = text
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'");
+    // Decimal numeric character references (&#NN;).
+    loop {
+        let Some(start) = out.find("&#") else { break };
+        let Some(end_offset) = out[start + 2..].find(';') else {
+            break;
+        };
+        let digits = &out[start + 2..start + 2 + end_offset];
+        let Some(ch) = digits.parse::<u32>().ok().and_then(char::from_u32) else {
+            break;
+        };
+        out.replace_range(start..start + 2 + end_offset + 1, &ch.to_string());
+    }
+    out.replace("&amp;", "&")
+}
+
+/// Strip HTML tags (keeping inner text), then unescape entities.
+fn strip_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '<' {
+            for c2 in chars.by_ref() {
+                if c2 == '>' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    unescape_html(&out)
+}
+
+fn community_post_from_json(channel_id: &str, entry: &Value) -> Option<CommunityPost> {
+    let post_id = str_field(entry, "postId").trim();
+    if post_id.is_empty() {
+        return None;
+    }
+    let mut image_urls = Vec::new();
+    let mut poll_options = Vec::new();
+    let mut poll_total_votes = None;
+    let mut video_id = None;
+    if let Some(pc) = entry.get("postContent") {
+        match pc.get("type").and_then(Value::as_str) {
+            Some("image") | Some("multiImage") => {
+                if let Some(content) = pc.get("content").and_then(Value::as_array) {
+                    for img in content {
+                        if let Some(url) = img.get("url").and_then(Value::as_str) {
+                            image_urls.push(url.to_owned());
+                        }
+                    }
+                }
+            }
+            Some("poll") => {
+                poll_total_votes = pc.get("totalVotes").and_then(Value::as_u64);
+                if let Some(content) = pc.get("content").and_then(Value::as_array) {
+                    for opt in content {
+                        if let Some(t) = opt.get("text").and_then(Value::as_str) {
+                            poll_options.push(t.to_owned());
+                        }
+                    }
+                }
+            }
+            Some("video") => {
+                video_id = pc
+                    .get("content")
+                    .and_then(|c| c.get("videoId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
+            _ => {}
+        }
+    }
+    let author_thumbnail = entry
+        .get("authorThumbnails")
+        .and_then(Value::as_array)
+        .and_then(|thumbs| thumbs.last())
+        .and_then(|t| t.get("url"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Some(CommunityPost {
+        post_id: post_id.to_owned(),
+        channel_id: channel_id.to_owned(),
+        author: str_field(entry, "author").to_owned(),
+        author_thumbnail,
+        text: strip_html(str_field(entry, "postText")),
+        published_ms: entry.get("publishedTime").and_then(as_i64_ms),
+        vote_count: entry.get("voteCount").and_then(Value::as_u64),
+        comment_count: entry.get("commentCount").and_then(Value::as_u64),
+        image_urls,
+        poll_options,
+        poll_total_votes,
+        video_id,
+    })
+}
+
 pub fn import_from(dir: &Path) -> Result<ImportData> {
     let mut data = ImportData::default();
 
@@ -549,42 +658,52 @@ pub fn import_from(dir: &Path) -> Result<ImportData> {
         .sort_by_key(|e| std::cmp::Reverse(e.last_updated_at));
     data.report.search_history_count = data.search_history.len();
 
-    // --- subscription-cache.db -> feed cache -------------------------------
+    // --- subscription-cache.db -> feed cache + community posts -------------
     // Shape: {_id: <channelId>, videos: [{videoId, title, author, authorId,
-    // viewCount, published (ms as string), lengthSeconds}], …}
-    // Only `videos` is imported; shorts/liveStreams/community posts are
-    // separate legacy surfaces with no native equivalent yet.
+    // viewCount, published (ms as string), lengthSeconds}],
+    // communityPosts: [{postId, postText, author, publishedTime (ms),
+    // voteCount, commentCount, postContent}], …}
+    // Shorts/liveStreams remain unported.
     let cache = load_nedb(dir, "subscription-cache.db", &mut data.report);
     for doc in &cache {
         let channel_id = str_field(doc, "_id").trim().to_owned();
         if !crate::ytdlp::is_valid_channel_id(&channel_id) {
             continue;
         }
-        let Some(entries) = doc.get("videos").and_then(Value::as_array) else {
-            continue;
-        };
-        let mut videos = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for entry in entries {
-            let video_id = str_field(entry, "videoId").trim();
-            if !crate::ytdlp::is_valid_video_id(video_id) || !seen.insert(video_id.to_owned()) {
-                continue;
+        if let Some(entries) = doc.get("videos").and_then(Value::as_array) {
+            let mut videos = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for entry in entries {
+                let video_id = str_field(entry, "videoId").trim();
+                if !crate::ytdlp::is_valid_video_id(video_id) || !seen.insert(video_id.to_owned()) {
+                    continue;
+                }
+                videos.push(FeedVideo {
+                    video_id: video_id.to_owned(),
+                    title: str_field(entry, "title").to_owned(),
+                    author: str_field(entry, "author").to_owned(),
+                    author_id: str_field(entry, "authorId").to_owned(),
+                    view_count: entry.get("viewCount").and_then(Value::as_u64),
+                    published: entry.get("published").and_then(as_i64_ms),
+                    duration: entry.get("lengthSeconds").and_then(Value::as_f64),
+                });
             }
-            videos.push(FeedVideo {
-                video_id: video_id.to_owned(),
-                title: str_field(entry, "title").to_owned(),
-                author: str_field(entry, "author").to_owned(),
-                author_id: str_field(entry, "authorId").to_owned(),
-                view_count: entry.get("viewCount").and_then(Value::as_u64),
-                published: entry.get("published").and_then(as_i64_ms),
-                duration: entry.get("lengthSeconds").and_then(Value::as_f64),
-            });
+            data.report.feed_video_count += videos.len();
+            if !videos.is_empty() {
+                data.feed_cache.insert(channel_id.clone(), videos);
+            }
         }
-        data.report.feed_video_count += videos.len();
-        if !videos.is_empty() {
-            data.feed_cache.insert(channel_id, videos);
+        if let Some(posts) = doc.get("communityPosts").and_then(Value::as_array) {
+            for entry in posts {
+                if let Some(post) = community_post_from_json(&channel_id, entry) {
+                    data.community_posts.push(post);
+                }
+            }
         }
     }
+    data.community_posts
+        .sort_by_key(|p| std::cmp::Reverse(p.published_ms.unwrap_or(0)));
+    data.report.community_post_count = data.community_posts.len();
 
     // --- settings.db -> portable subset ------------------------------------
     // Docs are {_id: <settingName>, value}. Only keys with a native
@@ -1163,6 +1282,41 @@ mod tests {
         assert_eq!(data.report.subscription_count, 2);
         assert_eq!(data.report.skipped_operator_lines, 0);
         assert_eq!(data.channels[0].name, "A & B <Test>");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn imports_community_posts_from_cache() {
+        let cache_line = concat!(
+            "{\"_id\":\"UCaaaaaaaaaaaaaaaaaaaa\",\"videos\":[],",
+            "\"communityPosts\":[",
+            "{\"postId\":\"Ugkx111\",\"postText\":\"Hello &apos;world&apos; <a href=\\\"https://example.com\\\">link</a>\",",
+            "\"author\":\"Chan\",\"authorThumbnails\":[{\"url\":\"https://example.com/av.jpg\"}],",
+            "\"publishedTime\":1700000000000,\"voteCount\":42,\"commentCount\":7,",
+            "\"postContent\":{\"type\":\"image\",\"content\":[{\"url\":\"https://example.com/img.jpg\",\"width\":640,\"height\":360}]}},",
+            "{\"postId\":\"Ugkx222\",\"postText\":\"Which one?\",\"author\":\"Chan\",",
+            "\"publishedTime\":1700000100000,\"postContent\":{\"type\":\"poll\",\"totalVotes\":99,",
+            "\"content\":[{\"text\":\"Yes -- Arch\",\"image\":null},{\"text\":\"No -- never\",\"image\":null}]}},",
+            "{\"postId\":\"Ugkx333\",\"postText\":\"New video!\",\"author\":\"Chan\",",
+            "\"publishedTime\":1699999900000,\"postContent\":{\"type\":\"video\",",
+            "\"content\":{\"videoId\":\"dQw4w9W9roE\",\"title\":\"Vid\"}}}]}\n"
+        );
+        let dir = fixture_dir(&[("subscription-cache.db", cache_line)]);
+        let data = import_from(&dir).unwrap();
+        assert_eq!(data.report.community_post_count, 3);
+        // Sorted newest first.
+        assert_eq!(data.community_posts[0].post_id, "Ugkx222");
+        let poll = &data.community_posts[0];
+        assert_eq!(poll.poll_options, ["Yes -- Arch", "No -- never"]);
+        assert_eq!(poll.poll_total_votes, Some(99));
+        let image_post = &data.community_posts[1];
+        assert_eq!(image_post.text, "Hello 'world' link");
+        assert_eq!(image_post.image_urls, ["https://example.com/img.jpg"]);
+        assert_eq!(image_post.vote_count, Some(42));
+        assert_eq!(image_post.comment_count, Some(7));
+        assert_eq!(image_post.published_ms, Some(1_700_000_000_000));
+        let video_post = &data.community_posts[2];
+        assert_eq!(video_post.video_id.as_deref(), Some("dQw4w9W9roE"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

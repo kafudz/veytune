@@ -24,7 +24,7 @@ use std::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
+pub(crate) enum Tab {
     Search,
     Music,
     Gaming,
@@ -37,6 +37,27 @@ enum Tab {
     Settings,
     Watch,
     Channel,
+    Posts,
+}
+
+impl Tab {
+    /// CLI `--tab <name>` mapping (spawned windows, manual launches).
+    pub(crate) fn from_name(name: &str) -> Option<Tab> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "home" | "search" => Tab::Search,
+            "music" => Tab::Music,
+            "gaming" => Tab::Gaming,
+            "movies" => Tab::Movies,
+            "feed" | "subscriptions" => Tab::Feed,
+            "playlists" => Tab::Playlists,
+            "history" => Tab::History,
+            "downloads" => Tab::Downloads,
+            "library" => Tab::Library,
+            "settings" => Tab::Settings,
+            "posts" => Tab::Posts,
+            _ => return None,
+        })
+    }
 }
 /// Pop-up file chooser state (Settings subscription export/import).
 enum FileChooserMode {
@@ -505,6 +526,8 @@ pub struct VeytuneApp {
     channel_page: Option<(String, String)>,
     channel_videos: Vec<Video>,
     channel_receiver: Option<Receiver<(String, Result<Vec<Video>, String>)>>,
+    /// Post IDs expanded on the Posts page.
+    expanded_posts: std::collections::HashSet<String>,
     /// Decoded thumbnail textures by video ID.
     thumbnails: std::collections::HashMap<String, (egui::TextureHandle, egui::Vec2)>,
     thumb_loading: std::collections::HashSet<String>,
@@ -874,6 +897,7 @@ impl VeytuneApp {
             channel_page: None,
             channel_videos: Vec::new(),
             channel_receiver: None,
+            expanded_posts: std::collections::HashSet::new(),
             thumbnails: std::collections::HashMap::new(),
             thumb_loading: std::collections::HashSet::new(),
             thumb_failed: std::collections::HashSet::new(),
@@ -1882,6 +1906,49 @@ impl VeytuneApp {
         }
     }
 
+    /// Open another app window as a separate process (each window is
+    /// a full instance with its own player/embed; egui immediate
+    /// viewports crash winit's X11 close path, observed in testing).
+    /// Settings/library files are shared: simultaneous saves from two
+    /// windows are last-writer-wins.
+    pub(crate) fn spawn_new_window(&mut self) {
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(error) => {
+                self.error_message = Some(format!("Could not locate own executable: {error}"));
+                return;
+            }
+        };
+        match std::process::Command::new(exe).spawn() {
+            Ok(mut child) => {
+                // Reap the child so closed windows don't linger as zombies.
+                self.workers.spawn(move || {
+                    let _ = child.wait();
+                });
+                self.status_message = "Opened new window".to_owned();
+            }
+            Err(error) => self.error_message = Some(format!("Could not open new window: {error}")),
+        }
+    }
+
+    /// Apply CLI startup page (`--tab <name>`, `--video <id>`) used by
+    /// spawned windows and manual launches alike.
+    pub(crate) fn apply_initial_page(&mut self, tab: Option<Tab>, video_id: Option<String>) {
+        if let Some(tab) = tab {
+            self.current_tab = tab;
+            self.prev_tab = tab;
+        }
+        if let Some(video_id) = video_id {
+            if crate::ytdlp::is_valid_video_id(&video_id) {
+                let video = Video {
+                    id: video_id,
+                    ..Default::default()
+                };
+                self.open_watch(video, Vec::new());
+            }
+        }
+    }
+
     fn open_watch(&mut self, video: Video, queue: Vec<Video>) {
         if self.current_tab != Tab::Watch {
             self.watch_origin_tab = self.current_tab;
@@ -2079,6 +2146,7 @@ impl eframe::App for VeytuneApp {
                         Tab::History => self.draw_history(ui),
                         Tab::Watch => self.draw_watch(ui),
                         Tab::Channel => self.draw_channel(ui),
+                        Tab::Posts => self.draw_posts(ui),
                         Tab::Downloads => self.draw_downloads(ui),
                         Tab::Library => self.draw_library(ui),
                         Tab::Settings => self.draw_settings(ui),
