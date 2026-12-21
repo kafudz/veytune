@@ -1,7 +1,7 @@
 # Veytune release package. Build this file from a clean directory.
 pkgname=veytune
-pkgver=0.3.0
-pkgrel=3
+pkgver=0.4.0
+pkgrel=1
 pkgdesc='Native Rust YouTube client powered by yt-dlp'
 arch=('x86_64' 'aarch64')
 url='https://github.com/kafudz/veytune'
@@ -26,7 +26,8 @@ provides=('veytune-git')
 conflicts=('veytune-git')
 optdepends=('noto-fonts: default UI font'
             'noto-fonts-cjk: CJK fallback font (second loaded)'
-            'ttf-dejavu: fallback font for sidebar icon glyphs')
+            'ttf-dejavu: fallback font for sidebar icon glyphs'
+            'deno: JS runtime yt-dlp uses for YouTube challenge solving (recommended)')
 # Binary is already stripped by Cargo's release profile.
 # !lto: see ../PKGBUILD (Arch CFLAGS -flto=auto breaks aws-lc-sys linking).
 options=('!strip' '!debug' '!lto')

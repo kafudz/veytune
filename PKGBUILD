@@ -3,7 +3,7 @@
 # Build from a clean, empty directory (never from the repository root).
 
 pkgname=veytune-git
-pkgver=0.3.0.r0.g0000000
+pkgver=0.4.0.r0.g0000000
 pkgrel=1
 pkgdesc='Native Rust YouTube client powered by yt-dlp and mpv'
 arch=('x86_64' 'aarch64')
@@ -28,7 +28,8 @@ makedepends=('cargo' 'git')
 provides=('veytune')
 optdepends=('noto-fonts: default UI font'
             'noto-fonts-cjk: CJK fallback font (second loaded)'
-            'ttf-dejavu: fallback font for sidebar icon glyphs')
+            'ttf-dejavu: fallback font for sidebar icon glyphs'
+            'deno: JS runtime yt-dlp uses for YouTube challenge solving (recommended)')
 conflicts=('veytune')
 # The Cargo release profile already strips the binary.
 # !lto: makepkg would append -flto=auto to CFLAGS, making aws-lc-sys's
