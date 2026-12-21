@@ -530,6 +530,19 @@ pub struct VeytuneApp {
     screenshot_open: bool,
     screenshot_receiver: Option<Receiver<Result<PathBuf, String>>>,
     egui_ctx: egui::Context,
+    /// Header bar emblem (gear/play logo; None falls back to the
+    /// built-in red play badge).
+    header_logo: Option<egui::TextureHandle>,
+}
+
+/// Decode+upload the embedded header logo (transparent PNG asset).
+fn load_header_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let img = image::load_from_memory(include_bytes!("../../assets/header-logo.png"))
+        .ok()?
+        .to_rgba8();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let image = egui::ColorImage::from_rgba_unmultiplied([w, h], img.as_raw());
+    Some(ctx.load_texture("header-logo", image, egui::TextureOptions::default()))
 }
 
 /// Civil date (`YYYY-MM-DD`) for a count of days since 1970-01-01
@@ -878,6 +891,7 @@ impl VeytuneApp {
             screenshot_open: false,
             screenshot_receiver: None,
             egui_ctx: cc.egui_ctx.clone(),
+            header_logo: load_header_logo(&cc.egui_ctx),
         }
     }
 

@@ -46,13 +46,27 @@ impl VeytuneApp {
                         toggle_sidebar = true;
                     }
                     left.add_space(4.0);
-                    // Logo: red play badge + wordmark.
-                    egui::Frame::default()
-                        .fill(Color32::from_rgb(255, 0, 51))
-                        .inner_margin(egui::Margin::symmetric(6, 3))
-                        .show(&mut left, |ui| {
-                            ui.label(RichText::new("▶").color(Color32::WHITE).size(9.0).strong());
-                        });
+                    // Logo: custom gear/play emblem (embedded asset),
+                    // falling back to the red play badge.
+                    if let Some(logo) = &self.header_logo {
+                        let (rect, _) =
+                            left.allocate_exact_size(egui::Vec2::splat(26.0), egui::Sense::hover());
+                        left.painter().image(
+                            logo.id(),
+                            rect,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    } else {
+                        egui::Frame::default()
+                            .fill(Color32::from_rgb(255, 0, 51))
+                            .inner_margin(egui::Margin::symmetric(6, 3))
+                            .show(&mut left, |ui| {
+                                ui.label(
+                                    RichText::new("▶").color(Color32::WHITE).size(9.0).strong(),
+                                );
+                            });
+                    }
                     left.label(
                         RichText::new("Veytune")
                             .size(14.0)
