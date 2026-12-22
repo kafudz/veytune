@@ -292,6 +292,22 @@ impl LibraryState {
         true
     }
 
+    /// Ensure a protected built-in playlist (`favorites` / `watch-later`)
+    /// exists. Returns true when it was created.
+    pub fn ensure_builtin_playlist(&mut self, id: &str, name: &str) -> bool {
+        if self.playlists.iter().any(|p| p.id == id) {
+            return false;
+        }
+        self.playlists.push(Playlist {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            protected: true,
+            ..Default::default()
+        });
+        self.schema_version = 2;
+        true
+    }
+
     pub fn rename_playlist(&mut self, id: &str, name: &str) -> bool {
         let name = name.trim();
         if name.is_empty() {
@@ -544,6 +560,16 @@ mod library_tests {
         });
         assert!(lib.remove_from_playlist("favorites", "dQw4w9WgXcQ"));
         assert!(!lib.remove_from_playlist("favorites", "dQw4w9WgXcQ"));
+
+        assert!(lib.ensure_builtin_playlist("watch-later", "Watch Later"));
+        assert!(!lib.ensure_builtin_playlist("watch-later", "Watch Later"));
+        let wl = lib
+            .playlists
+            .iter()
+            .find(|p| p.id == "watch-later")
+            .unwrap();
+        assert!(wl.protected);
+        assert!(!lib.delete_playlist("watch-later"));
     }
 
     #[test]

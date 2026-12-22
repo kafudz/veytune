@@ -651,11 +651,37 @@ impl eframe::App for VeytuneApp {
                         Tab::Watch => self.draw_watch(ui),
                         Tab::Channel => self.draw_channel(ui),
                         Tab::Posts => self.draw_posts(ui),
+                        Tab::Favorites => self.draw_special_playlist(ui, "favorites", "Favorites"),
+                        Tab::WatchLater => {
+                            self.draw_special_playlist(ui, "watchLater", "Watch Later")
+                        }
                         Tab::Downloads => self.draw_downloads(ui),
                         Tab::Library => self.draw_library(ui),
                         Tab::Settings => self.draw_settings(ui),
                     });
             });
+
+        self.draw_playlist_picker(ctx);
+        if let Some((msg, at)) = &self.toast {
+            if at.elapsed() < std::time::Duration::from_secs(3) {
+                let msg = msg.clone();
+                egui::Area::new(egui::Id::new("toast"))
+                    .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -16.0])
+                    .order(egui::Order::Foreground)
+                    .show(ctx, |ui| {
+                        egui::Frame::default()
+                            .fill(Color32::from_rgb(32, 33, 38))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(64, 66, 74)))
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(14, 8))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(msg).size(11.0));
+                            });
+                    });
+            } else {
+                self.toast = None;
+            }
+        }
 
         // Auto-PiP: leaving the Watch page while embedded playback is
         // running floats the video (instead of unmapping it to audio-only);

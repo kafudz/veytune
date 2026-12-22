@@ -10,10 +10,10 @@ Veytune is the native rewrite of [FreeTube](https://github.com/FreeTubeApp/FreeT
 
 Modelled on YouTube in the browser (dark theme):
 
-- Collapsible sidebar (Home, Subscriptions, Downloads, Library, Posts, Settings), a centered pill search, and multiple windows via the header ⧉ button (each window is a full app instance with its own player)
+- Collapsible sidebar (Home, Subscriptions, Downloads, Library, Posts, Favorites, Watch Later, Settings), a centered pill search, and multiple windows via the header ⧉ button (each window is a full app instance with its own player)
 - Home and Subscriptions as thumbnail card grids with duration badges, channel avatars, and compact view/time meta
 - Search results as wide rows, stacking vertically on narrow windows
-- A Watch page: player area fixed at the top of the center pane and fitted to the window at 16:9 (title/comments scroll beneath it, Up-next rail scrolls independently on the right), channel row with Subscribe pill and a clickable channel name that opens the channel page, Download / +List / Share actions, description card with chapters and captions; when playback ends the player closes automatically and returns to the previous tab. Settings includes an interface/font scale slider
+- A Watch page: player area fixed at the top of the center pane and fitted to the window at 16:9 (title/comments scroll beneath it, Up-next rail scrolls independently on the right), channel row with Subscribe pill and a clickable channel name that opens the channel page, Download / +List / Share actions (+List opens a playlist picker with toggles and new-playlist creation; Share copies the link with a confirmation toast; Watch Later saves to the Watch Later playlist), description card with chapters and captions; when playback ends the player closes automatically and returns to the previous tab. Settings includes an interface/font scale slider
 - An integrated mpv control bar (play/pause, seek, volume, position) while the video surface is mpv's window
 
 Thumbnails are fetched from allowlisted image hosts (i.ytimg.com, *.googleusercontent.com, *.ggpht.com) and decoded in-app. Flat yt-dlp search entries carry no thumbnail field, so canonical `i.ytimg.com/vi/<id>/hqdefault.jpg` URLs are synthesised from validated video IDs.

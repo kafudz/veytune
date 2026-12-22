@@ -205,6 +205,8 @@ impl VeytuneApp {
                     self.sidebar_item(ui, collapsed, Tab::Downloads, "↓", "Downloads");
                     self.sidebar_item(ui, collapsed, Tab::Library, "▤", "Library");
                     self.sidebar_item(ui, collapsed, Tab::Posts, "✉", "Posts");
+                    self.sidebar_item(ui, collapsed, Tab::Favorites, "♥", "Favorites");
+                    self.sidebar_item(ui, collapsed, Tab::WatchLater, "🕐", "Watch Later");
                     ui.separator();
                     self.sidebar_item(ui, collapsed, Tab::Settings, "⚙", "Settings");
                     if self.player.is_some() {
@@ -934,6 +936,54 @@ impl VeytuneApp {
         }
     }
 
+    /// Built-in playlist page (Favorites / Watch Later): ensures the
+    /// protected playlist exists, then shows its videos as a grid.
+    pub(super) fn draw_special_playlist(&mut self, ui: &mut egui::Ui, id: &str, title: &str) {
+        if self.library.ensure_builtin_playlist(id, title) {
+            self.save_library_best_effort();
+        }
+        let playlist = self
+            .library
+            .playlists
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+            .unwrap_or_default();
+        ui.label(RichText::new(title).size(15.0).strong());
+        ui.label(
+            RichText::new(format!("{} videos", playlist.videos.len()))
+                .size(9.0)
+                .color(Color32::from_gray(140)),
+        );
+        ui.add_space(12.0);
+        if playlist.videos.is_empty() {
+            ui.label(format!(
+                "No videos yet — use “+ List” on a video and pick {title}, or the Watch Later button on the Watch page."
+            ));
+            return;
+        }
+        let videos: Vec<Video> = playlist
+            .videos
+            .iter()
+            .map(|pv| Video {
+                id: pv.video_id.clone(),
+                title: pv.title.clone(),
+                uploader: pv.author.clone(),
+                channel_id: if pv.author_id.is_empty() {
+                    None
+                } else {
+                    Some(pv.author_id.clone())
+                },
+                duration: pv.duration,
+                ..Default::default()
+            })
+            .collect();
+        self.queue_thumbnails(ui.ctx(), &videos);
+        if let Some(video) = self.draw_video_grid(ui, &videos) {
+            self.open_watch(video, videos.clone());
+        }
+    }
+
     pub(super) fn draw_search(&mut self, ui: &mut egui::Ui) {
         if self.busy {
             ui.horizontal(|ui| {
@@ -1080,7 +1130,7 @@ impl VeytuneApp {
         }
         if let Some(index) = list_index {
             if let Some(video) = snapshot.get(index).cloned() {
-                self.add_to_favorites(&video);
+                self.open_playlist_picker(video);
             }
         }
         if let Some(index) = subscribe_index {

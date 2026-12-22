@@ -74,11 +74,13 @@ impl VeytuneApp {
             .channel_id
             .as_ref()
             .is_some_and(|cid| self.library.subscriptions.iter().any(|c| &c.id == cid));
+        let in_watch_later = self.in_watch_later(&current.id);
 
         let mut play = false;
         let mut download = false;
         let mut list = false;
         let mut share = false;
+        let mut watch_later = false;
         let mut toggle_subscribe = false;
         let mut open_channel_requested: Option<(String, String)> = None;
         let mut open_id: Option<String> = None;
@@ -422,6 +424,14 @@ impl VeytuneApp {
                         if pill(ui, "⬇ Download") {
                             download = true;
                         }
+                        let wl_label = if in_watch_later {
+                            "✓ Watch Later"
+                        } else {
+                            "Watch Later"
+                        };
+                        if pill(ui, wl_label) {
+                            watch_later = true;
+                        }
                     });
                 });
                 ui.add_space(12.0);
@@ -738,11 +748,15 @@ impl VeytuneApp {
             self.start_download(current.clone());
         }
         if list {
-            self.add_to_favorites(&current);
+            self.open_playlist_picker(current.clone());
+        }
+        if watch_later {
+            self.toggle_watch_later(&current);
         }
         if share {
-            ui.ctx().copy_text(current.display_url());
-            self.status_message = "Link copied to clipboard".to_owned();
+            let url = current.display_url();
+            ui.ctx().copy_text(url.clone());
+            self.notify(format!("Link copied: {url}"));
         }
         if let Some((cid, cname)) = open_channel_requested {
             self.open_channel(cid, cname);
