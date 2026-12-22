@@ -20,18 +20,18 @@ This is an incremental rewrite, not yet a feature-complete replacement for the l
 | Downloading | Implemented with progress reporting |
 | Playback | Opens the video in `mpv` using its `yt-dlp` hook |
 | Local downloads view | Implemented |
-| Settings | Download directory + max. height + SponsorBlock toggle + active profile |
-| Subscriptions | Imported + subscribe/unsubscribe; feed view from cache with yt-dlp refresh |
+| Settings | Download directory, max. height, SponsorBlock, DeArrow, embedded-JS toggle, UI scale, subscription export/import, active profile |
+| Subscriptions | Imported + subscribe/unsubscribe; feed view from cache with yt-dlp refresh; OPML/JSON/CSV/NewPipe export/import |
 | Profiles | Imported; switchable in Library (filters the feed) |
-| Playlists | Imported and listed; videos can be added (“+ List” → Favorites) |
+| Playlists | Imported plus create/rename/delete and add/remove videos (“+ List” picker; Favorites / Watch Later are protected built-ins) |
 | Watch history | Imported + recorded locally on play; listed in Library |
 | Search history | Imported + recorded locally; listed/clearable in Library |
 | SponsorBlock | Opt-in segment marking for downloads and mpv playback |
-| Captions/chapters | Parsed and summarised for URL-resolved videos (rendering is mpv's job) |
-| Invidious backend | Not ported |
-| DeArrow | Not ported |
-| Comments and community posts | Not ported |
-| Picture-in-picture and embedded video surface | Not ported (mpv window, IPC-combined controls — see MIGRATION_STATUS.md) |
+| Captions/chapters | Parsed and selectable for URL-resolved videos (rendering is mpv's job) |
+| Invidious backend | Opt-in per-instance for search and feed |
+| DeArrow | Opt-in crowdsourced titles/thumbnails |
+| Comments and community posts | Comments on the Watch page (embedded backend or yt-dlp); Posts page from the imported legacy cache |
+| Picture-in-picture and embedded video surface | Implemented on X11 (embedded mpv child window + floating PiP); Wayland/Windows use mpv's own window |
 | Legacy NeDB import | Implemented for all six stores; read-only, legacy files untouched |
 
 ## Dependencies

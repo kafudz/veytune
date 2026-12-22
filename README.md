@@ -10,10 +10,11 @@ Veytune is the native rewrite of [FreeTube](https://github.com/FreeTubeApp/FreeT
 
 Modelled on YouTube in the browser (dark theme):
 
-- Collapsible sidebar (Home, Subscriptions, Downloads, Library, Posts, Favorites, Watch Later, Settings), a centered pill search, and multiple windows via the header ⧉ button (each window is a full app instance with its own player)
+- Collapsible sidebar (Home, Music, Gaming, Movies, Subscriptions, Playlists, History, Downloads, Library, Posts, Favorites, Watch Later, Settings), a centered pill search, and multiple windows via the header ⧉ button (each window is a full app instance with its own player)
+- Playlists, Library, and Settings use full-width titled cards that follow the window width; Playlists supports create, inline rename, and two-step delete, and Favorites / Watch Later stay pinned to the sidebar as protected built-in playlists
 - Home and Subscriptions as thumbnail card grids with duration badges, channel avatars, and compact view/time meta
 - Search results as wide rows, stacking vertically on narrow windows
-- A Watch page: player area fixed at the top of the center pane and fitted to the window at 16:9 (title/comments scroll beneath it, Up-next rail scrolls independently on the right), channel row with Subscribe pill and a clickable channel name that opens the channel page, Download / +List / Share actions (+List opens a playlist picker with toggles and new-playlist creation; Share copies the link with a confirmation toast; Watch Later saves to the Watch Later playlist), description card with chapters and captions; when playback ends the player closes automatically and returns to the previous tab. Settings includes an interface/font scale slider
+- A Watch page: player area fixed at the top of the center pane and fitted to the window at 16:9 (title/comments scroll beneath it, Up-next rail scrolls independently on the right), channel row with Subscribe pill and a clickable channel name that opens the channel page, Download / +List / Share actions (+List opens a playlist picker with toggles and new-playlist creation — inline below the player on the Watch page and as a popup elsewhere so it never overlaps the video; Share copies the link with a confirmation toast; Watch Later saves to the Watch Later playlist), description card with chapters and captions; when playback ends the player closes automatically and returns to the previous tab. Settings includes an interface/font scale slider and OPML/JSON export/import for subscriptions
 - An integrated mpv control bar (play/pause, seek, volume, position) while the video surface is mpv's window
 
 Thumbnails are fetched from allowlisted image hosts (i.ytimg.com, *.googleusercontent.com, *.ggpht.com) and decoded in-app. Flat yt-dlp search entries carry no thumbnail field, so canonical `i.ytimg.com/vi/<id>/hqdefault.jpg` URLs are synthesised from validated video IDs.
@@ -22,9 +23,11 @@ Thumbnails are fetched from allowlisted image hosts (i.ytimg.com, *.googleuserco
 
 - Watch videos without ads, via mpv's yt-dlp hook (H.264-preferred format selection with hardware decode where available, e.g. VA-API/QSV on Intel iGPUs)
 - Search YouTube or paste a video URL; metadata includes chapters and caption tracks when available
-- Background downloads with progress and cancellation; optional SponsorBlock segment marking (`--sponsorblock-mark`)
-- Subscriptions without an account: subscribe/unsubscribe in-app, plus a feed view backed by a persistent cache with on-demand refresh (one yt-dlp call per channel)
-- Profiles (imported, switchable — they filter the feed), playlists (imported; add videos with “+ List”), watch history (recorded locally, including playback position), and search history
+- Embedded youtubei.js backend by default (browser bundle run in-process via Deno/V8; searches, URL resolution, and comments with automatic yt-dlp fallback, and fetches allowlisted to YouTube hosts); build with `--no-default-features` for a slim yt-dlp-only binary
+- Background downloads with progress and cancellation, plus per-download delete and delete-finished; optional SponsorBlock segment marking (`--sponsorblock-mark`)
+- Subscriptions without an account: subscribe/unsubscribe in-app, a feed view backed by a persistent cache with on-demand refresh (one yt-dlp call per channel), and subscription export/import (OPML, YouTube JSON, CSV, NewPipe JSON, Veytune DB)
+- Profiles (imported, switchable — they filter the feed), playlists (imported plus create/rename/delete, add videos with “+ List”), watch history (recorded locally, including playback position), search history, and community posts from the imported legacy cache
+- Native desktop UI built with `eframe`/`egui`: embedded video surface on X11 with mini-player (PiP), captions/chapters, comments on the Watch page, channel pages, interface/font scale, and multi-window via separate processes
 - Read-only import of all six legacy FreeTube NeDB stores — see [Data and migration](#data-and-migration)
 - No browser cookies are read; yt-dlp is invoked with `--ignore-config` (except SponsorBlock lookup when that opt-in toggle is on)
 
@@ -36,13 +39,13 @@ Veytune is a staged rewrite and is **not yet at feature parity** with upstream F
 |---|---|
 | Watch videos without ads | ✅ via mpv |
 | No Google tracking (no cookies/JS session) | ✅ |
-| Built-in extractor (youtubei.js) | ✅ replaced by yt-dlp |
+| Built-in extractor (youtubei.js) | ✅ embedded youtubei.js (default) with yt-dlp fallback |
 | Invidious API backend | ✅ opt-in per-instance (search + feed) |
 | Subscribe without an account | ✅ + feed refresh |
 | External proxy (e.g. Tor) | ❌ not ported |
-| Local subscriptions/playlists/history search | ✅ imported + recorded locally |
+| Local subscriptions/playlists/history search | ✅ imported, created and recorded locally |
 | Profiles | ✅ imported, switchable |
-| Export/import subscriptions | ❌ not yet (legacy NeDB import ✅) |
+| Export/import subscriptions | ✅ OPML / YouTube JSON / CSV / NewPipe JSON / Veytune DB (plus legacy NeDB import) |
 | Trending / most-popular pages | ◐ via Invidious `/trending` when an instance is configured (YouTube removed `/feed/trending`; yt-dlp attempt retained) |
 | Video chapters | ✅ parsed/displayed for URL-resolved videos |
 | SponsorBlock | ✅ opt-in marking (downloads + mpv) |
@@ -50,14 +53,14 @@ Veytune is a staged rewrite and is **not yet at feature parity** with upstream F
 | Browser-extension deep links | ❌ |
 | External player | ✅ mpv integrated via IPC (also the player) |
 | Full theme support | ❌ (fixed dark theme) |
-| Video screenshot | ❌ |
-| Multiple windows | ❌ |
+| Video screenshot | ✅ mpv capture to `~/Pictures` (optional downscale) |
+| Multiple windows | ✅ separate processes via header ⧉ button |
 | Mini player (PiP) | ✅ on X11 (floating embed window) |
 | Keyboard shortcuts | ◐ Esc cancels search/refresh |
 | Family-friendly filter | ❌ |
 | Distraction-free settings | ❌ |
-| Comments | ✅ top comments on Watch page (yt-dlp extraction) |
-| Channel posts | ❌ |
+| Comments | ✅ top comments on Watch page (embedded backend or yt-dlp) |
+| Channel posts | ✅ Posts page from imported legacy cache |
 | Captions | ✅ selectable preference (`--sub-lang`); rendering is mpv's |
 | Integrated player with watch progress | ✅ controls + progress; video embedded in-window on X11 |
 
@@ -69,7 +72,7 @@ Runtime dependencies: `yt-dlp`, `mpv`, `ffmpeg` (recommended for merging streams
 
 ### Arch Linux
 
-Release package (from the `v0.5.0` tag):
+Release package (from the `v0.5.1` tag):
 
 ```sh
 # copy native/PKGBUILD into a clean directory, then:
