@@ -388,8 +388,7 @@ fn unescape_html(text: &str) -> String {
         .replace("&apos;", "'")
         .replace("&#39;", "'");
     // Decimal numeric character references (&#NN;).
-    loop {
-        let Some(start) = out.find("&#") else { break };
+    while let Some(start) = out.find("&#") {
         let Some(end_offset) = out[start + 2..].find(';') else {
             break;
         };
@@ -904,11 +903,7 @@ fn parse_opml(content: &str) -> Result<Vec<Channel>, String> {
             if let Some(id) = xml_url
                 .split("channel_id=")
                 .nth(1)
-                .map(|s| {
-                    s.split(|c: char| c == '&' || c == '"' || c == '\'')
-                        .next()
-                        .unwrap_or("")
-                })
+                .map(|s| s.split(['&', '"', '\'']).next().unwrap_or(""))
                 .filter(|s| !s.is_empty())
             {
                 let name = attr_value(tag, "title")
@@ -976,7 +971,7 @@ fn channel_from_newpipe(item: &Value) -> Option<Channel> {
     let id = url
         .split("/channel/")
         .nth(1)?
-        .split(|c: char| c == '/' || c == '?' || c == '&')
+        .split(['/', '?', '&'])
         .next()
         .filter(|s| !s.is_empty())?;
     Some(Channel {

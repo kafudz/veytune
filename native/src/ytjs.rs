@@ -15,7 +15,10 @@ use crate::model::{Comment, Video};
 use crate::storage;
 use crate::ytdlp::YtDlp;
 #[cfg(feature = "embedded-js")]
-use rustyscript::{Module, ModuleHandle, Runtime, RuntimeOptions};
+use rustyscript::{
+    AllowlistWebPermissions, Module, ModuleHandle, PermissionCheckError, Runtime, RuntimeOptions,
+    SystemsPermissionKind, WebPermissions,
+};
 #[cfg(feature = "embedded-js")]
 use serde_json::{json, Value as JsonValue};
 use std::sync::{
@@ -25,10 +28,16 @@ use std::sync::{
 #[cfg(feature = "embedded-js")]
 use std::time::Duration;
 
-/// youtubei.js single-file browser bundle (deps inlined), written to
-/// the private runtime dir on first use and imported by the driver.
+/// youtubei.js 18.3.0 browser bundle (npm `youtubei.js@18.3.0`,
+/// `dist/bundle/browser.js`), MIT-licensed (see
+/// `assets/youtubei-LICENSE.txt`), written to the private runtime
+/// dir on first use and imported by the driver. Vendored verbatim;
+/// `BUNDLE_SHA256` (verify with `sha256sum`) guards silent swaps.
 #[cfg(feature = "embedded-js")]
 const BUNDLE: &str = include_str!("../assets/youtubei.bundle.js");
+
+#[cfg(feature = "embedded-js")]
+const BUNDLE_SHA256: &str = "343518935745d56c7ee4082d6e59c568f6a19a5e78c0e3386a38892260d37d38";
 
 /// Driver module: thin async wrappers returning plain JSON-able data.
 #[cfg(feature = "embedded-js")]
@@ -200,6 +209,124 @@ pub enum YtJsJob {
     },
 }
 
+/// Fetch/network allowlist for the embedded runtime: Innertube API
+/// hosts plus googlevideo subdomains (stream redirects). Everything
+/// else (fs, env, exec, vsock…) stays denied by the inner allowlist;
+/// the yt-dlp fallback path is unaffected. Delegates everything but
+/// `check_host`/`check_url` to the inner allowlist.
+#[cfg(feature = "embedded-js")]
+#[derive(Debug)]
+struct YtJsPermissions(AllowlistWebPermissions);
+
+#[cfg(feature = "embedded-js")]
+impl YtJsPermissions {
+    fn host_allowed(host: &str) -> bool {
+        host == "youtube.com"
+            || host == "www.youtube.com"
+            || host == "m.youtube.com"
+            || host == "googlevideo.com"
+            || host.ends_with(".googlevideo.com")
+    }
+}
+
+#[cfg(feature = "embedded-js")]
+impl WebPermissions for YtJsPermissions {
+    fn allow_hrtime(&self) -> bool {
+        self.0.allow_hrtime()
+    }
+    fn check_url(
+        &self,
+        url: &rustyscript::deno_core::url::Url,
+        api_name: &str,
+    ) -> Result<(), PermissionCheckError> {
+        match url.host_str() {
+            Some(host) if Self::host_allowed(host) => Ok(()),
+            _ => self.0.check_url(url, api_name),
+        }
+    }
+    fn check_open<'a>(
+        &self,
+        resolved: bool,
+        read: bool,
+        write: bool,
+        path: std::borrow::Cow<'a, std::path::Path>,
+        api_name: &str,
+    ) -> Option<std::borrow::Cow<'a, std::path::Path>> {
+        self.0.check_open(resolved, read, write, path, api_name)
+    }
+    fn check_read<'a>(
+        &self,
+        p: std::borrow::Cow<'a, std::path::Path>,
+        api_name: Option<&str>,
+    ) -> Result<std::borrow::Cow<'a, std::path::Path>, PermissionCheckError> {
+        self.0.check_read(p, api_name)
+    }
+    fn check_read_all(&self, api_name: Option<&str>) -> Result<(), PermissionCheckError> {
+        self.0.check_read_all(api_name)
+    }
+    fn check_read_blind(
+        &self,
+        p: &std::path::Path,
+        display: &str,
+        api_name: &str,
+    ) -> Result<(), PermissionCheckError> {
+        self.0.check_read_blind(p, display, api_name)
+    }
+    fn check_write<'a>(
+        &self,
+        p: std::borrow::Cow<'a, std::path::Path>,
+        api_name: Option<&str>,
+    ) -> Result<std::borrow::Cow<'a, std::path::Path>, PermissionCheckError> {
+        self.0.check_write(p, api_name)
+    }
+    fn check_write_all(&self, api_name: &str) -> Result<(), PermissionCheckError> {
+        self.0.check_write_all(api_name)
+    }
+    fn check_write_blind(
+        &self,
+        p: &std::path::Path,
+        display: &str,
+        api_name: &str,
+    ) -> Result<(), PermissionCheckError> {
+        self.0.check_write_blind(p, display, api_name)
+    }
+    fn check_write_partial<'a>(
+        &self,
+        p: std::borrow::Cow<'a, std::path::Path>,
+        api_name: &str,
+    ) -> Result<std::borrow::Cow<'a, std::path::Path>, PermissionCheckError> {
+        self.0.check_write_partial(p, api_name)
+    }
+    fn check_host(
+        &self,
+        host: &str,
+        port: Option<u16>,
+        api_name: &str,
+    ) -> Result<(), PermissionCheckError> {
+        if Self::host_allowed(host) {
+            Ok(())
+        } else {
+            self.0.check_host(host, port, api_name)
+        }
+    }
+    fn check_vsock(&self, cid: u32, port: u32, api_name: &str) -> Result<(), PermissionCheckError> {
+        self.0.check_vsock(cid, port, api_name)
+    }
+    fn check_sys(
+        &self,
+        kind: SystemsPermissionKind,
+        api_name: &str,
+    ) -> Result<(), PermissionCheckError> {
+        self.0.check_sys(kind, api_name)
+    }
+    fn check_env(&self, var: &str) -> Result<(), PermissionCheckError> {
+        self.0.check_env(var)
+    }
+    fn check_exec(&self) -> Result<(), PermissionCheckError> {
+        self.0.check_exec()
+    }
+}
+
 #[cfg(feature = "embedded-js")]
 struct Session {
     runtime: Runtime,
@@ -208,6 +335,15 @@ struct Session {
 
 #[cfg(feature = "embedded-js")]
 fn write_bundle(dir: &std::path::Path) -> Result<(), String> {
+    // Integrity self-check: refuse to run a bundle whose bytes differ
+    // from the recorded SHA-256 (corrupt asset or silent swap).
+    {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(BUNDLE.as_bytes());
+        if format!("{digest:x}") != BUNDLE_SHA256 {
+            return Err("vendored youtubei.js bundle checksum mismatch".to_owned());
+        }
+    }
     let bundle_path = dir.join("youtubei.bundle.js");
     let stale = std::fs::metadata(&bundle_path)
         .map(|m| m.len() != BUNDLE.len() as u64)
@@ -231,8 +367,20 @@ fn ensure_session(slot: &mut Option<Session>) -> Result<&mut Session, String> {
             dir.join("ytjs-driver.js").to_string_lossy().into_owned(),
             DRIVER,
         );
+        let allowlist = AllowlistWebPermissions::new();
+        allowlist.set_hrtime(true);
+        for host in ["www.youtube.com", "youtube.com", "m.youtube.com"] {
+            allowlist.allow_host(host);
+        }
         let options = RuntimeOptions {
             timeout: Duration::from_secs(120),
+            extension_options: rustyscript::ExtensionOptions {
+                web: rustyscript::WebOptions {
+                    permissions: std::sync::Arc::new(YtJsPermissions(allowlist)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut runtime =
@@ -473,7 +621,28 @@ pub fn run_worker(rx: Receiver<YtJsJob>) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "embedded-js")]
     use super::*;
+
+    #[cfg(feature = "embedded-js")]
+    #[test]
+    fn fetch_allowlist_hosts() {
+        assert!(YtJsPermissions::host_allowed("www.youtube.com"));
+        assert!(YtJsPermissions::host_allowed("youtube.com"));
+        assert!(YtJsPermissions::host_allowed("rr2---sn-x.googlevideo.com"));
+        assert!(YtJsPermissions::host_allowed("googlevideo.com"));
+        assert!(!YtJsPermissions::host_allowed("evil.example.com"));
+        assert!(!YtJsPermissions::host_allowed("youtube.evil.com"));
+        assert!(!YtJsPermissions::host_allowed("notyoutube.com"));
+    }
+
+    #[cfg(feature = "embedded-js")]
+    #[test]
+    fn vendored_bundle_checksum_matches_record() {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(BUNDLE.as_bytes());
+        assert_eq!(format!("{digest:x}"), BUNDLE_SHA256);
+    }
 
     #[cfg(feature = "embedded-js")]
     #[test]
