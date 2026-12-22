@@ -105,6 +105,8 @@ impl VeytuneApp {
             disp_w = disp_h * 16.0 / 9.0;
         }
         let disp_off = ((left_w - disp_w) / 2.0).max(0.0);
+        let picker_open = self.playlist_picker.is_some();
+        let picker_list_h = (pane_h - disp_h - 40.0 - 140.0).clamp(70.0, 200.0);
         let mut captured_rect: Option<(i32, i32, u32, u32)> = None;
         // Logical rect of the pinned-player control strip (screen coords),
         // set during capture when the player is pinned under the header;
@@ -126,6 +128,16 @@ impl VeytuneApp {
                         )
                     })
                     .inner;
+                // Opaque placeholder behind the mpv child: when the child
+                // shrinks (e.g. while the "+ List" picker is open), plain
+                // X11 servers can leave stale video pixels in the exposed
+                // area unless egui paints it — this repaints it every
+                // frame. Hidden under the child during normal playback.
+                ui.painter().rect_filled(
+                    rect,
+                    egui::CornerRadius::same(4),
+                    Color32::from_rgb(8, 9, 12),
+                );
                 {
                     // Physical-pixel rect for the X11 embed child.
                     // Convert with pixels_per_point(): that is the scale
@@ -613,6 +625,27 @@ impl VeytuneApp {
                 }
             });
         };
+        // "+ List" picker drawn inline in the center column in place of
+        // the title/comments, directly below the player. Keeping it out
+        // of the video rect guarantees it can never be occluded by (or
+        // overlap) the X11 mpv child window.
+        let mut draw_picker = |ui: &mut egui::Ui| {
+            let width = left_w.clamp(280.0, 520.0);
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                egui::Frame::default()
+                    .fill(Color32::from_rgb(24, 25, 30))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 44, 52)))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width((width - 28.0).max(200.0));
+                        if let Some(picker) = self.playlist_picker.as_mut() {
+                            draw_playlist_picker_body(ui, picker, &mut self.library, picker_list_h);
+                        }
+                    });
+            });
+        };
         // Pane heights are allocated explicitly: a ScrollArea inside
         // flow layout here sizes from available space, which starved
         // both panes (rail empty, center viewport a sliver). The
@@ -636,9 +669,13 @@ impl VeytuneApp {
                                 egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
                             )
                             .show(ui, |ui| {
-                                draw_below(ui);
-                                ui.add_space(16.0);
-                                draw_right(ui);
+                                if picker_open {
+                                    draw_picker(ui);
+                                } else {
+                                    draw_below(ui);
+                                    ui.add_space(16.0);
+                                    draw_right(ui);
+                                }
                             });
                     },
                 );
@@ -660,7 +697,13 @@ impl VeytuneApp {
                                 .scroll_bar_visibility(
                                     egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
                                 )
-                                .show(ui, |ui| draw_below(ui));
+                                .show(ui, |ui| {
+                                    if picker_open {
+                                        draw_picker(ui);
+                                    } else {
+                                        draw_below(ui);
+                                    }
+                                });
                         },
                     );
                 });
@@ -680,6 +723,27 @@ impl VeytuneApp {
                     },
                 );
             });
+        }
+
+        // Persist inline-picker changes and drop the picker when Done
+        // was pressed (handled here because the body draws via fields).
+        let mut picker_dirty = false;
+        let mut picker_close = false;
+        if let Some(picker) = self.playlist_picker.as_mut() {
+            if picker.dirty {
+                picker.dirty = false;
+                picker_dirty = true;
+            }
+            if picker.close {
+                picker.close = false;
+                picker_close = true;
+            }
+        }
+        if picker_dirty {
+            self.save_library_best_effort();
+        }
+        if picker_close {
+            self.playlist_picker = None;
         }
 
         // Pinned-player compact controls: Foreground area over the

@@ -2,7 +2,9 @@
 
 use super::*;
 
-/// One titled settings card: dark fill, subtle stroke, rounded corners.
+/// One titled card: dark fill, subtle stroke, rounded corners. Cards
+/// stretch to the full column width so every section lines up, and the
+/// column itself follows the window (no fixed width).
 fn settings_section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::default()
         .fill(Color32::from_rgb(24, 25, 30))
@@ -10,11 +12,54 @@ fn settings_section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui:
         .corner_radius(egui::CornerRadius::same(6))
         .inner_margin(egui::Margin::same(14))
         .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.label(RichText::new(title).size(13.0).strong());
             ui.add_space(8.0);
             body(ui);
         });
     ui.add_space(10.0);
+}
+
+/// Small muted "secondary" label used inside cards.
+fn hint(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.label(
+        RichText::new(text.into())
+            .size(9.0)
+            .color(Color32::from_gray(140)),
+    );
+}
+
+/// A full-width row with a left label and right-aligned action buttons.
+/// Returns true when a right-side action was clicked (`None` = none).
+fn action_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: &str,
+    actions: impl FnOnce(&mut egui::Ui) -> bool,
+) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(RichText::new(title).size(10.5));
+        if !subtitle.is_empty() {
+            ui.label(
+                RichText::new(subtitle)
+                    .size(9.0)
+                    .color(Color32::from_gray(140)),
+            );
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if actions(ui) {
+                clicked = true;
+            }
+        });
+    });
+    clicked
+}
+
+/// Muted placeholder text for an empty card list.
+fn empty_note(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(9.5).color(Color32::from_gray(125)));
 }
 
 impl VeytuneApp {
@@ -25,154 +70,199 @@ impl VeytuneApp {
                 .strong()
                 .color(Color32::from_rgb(241, 241, 241)),
         );
-        ui.add_space(6.0);
+        hint(
+            ui,
+            "Curate your own lists. Favorites and Watch Later stay pinned in the sidebar.",
+        );
+        ui.add_space(12.0);
         self.draw_playlist_editor(ui);
     }
 
     pub(super) fn draw_playlist_editor(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new(format!("Playlists ({})", self.library.playlists.len())).strong());
-        // Create-playlist row.
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.new_playlist_name)
-                    .hint_text("New playlist name…")
-                    .desired_width(220.0),
-            );
-            if ui.button("Create").clicked() {
+        // Create-playlist card.
+        let mut create = false;
+        settings_section(ui, "New playlist", |ui| {
+            ui.horizontal(|ui| {
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.new_playlist_name)
+                        .hint_text("Playlist name…")
+                        .desired_width(280.0),
+                );
+                let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button("Create").clicked() || enter {
+                    create = true;
+                }
+            });
+        });
+        if create {
+            let name = self.new_playlist_name.trim().to_owned();
+            if name.is_empty() {
+                self.error_message = Some("Playlist name must not be empty".to_owned());
+            } else {
                 let now_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
                     .unwrap_or(0);
                 let id = format!("pl-{now_ms}");
-                if self
-                    .library
-                    .create_playlist(&id, &self.new_playlist_name.clone())
-                {
+                if self.library.create_playlist(&id, &name) {
                     self.new_playlist_name.clear();
                     self.save_library_best_effort();
-                    self.status_message = "Playlist created".to_owned();
+                    self.error_message = None;
+                    self.notify(format!("Created playlist “{name}”"));
                 } else {
                     self.error_message =
-                        Some("Playlist name must be non-empty and unique".to_owned());
+                        Some("Could not create playlist (duplicate id)".to_owned());
                 }
             }
-        });
+        }
+
         let mut remove_target: Option<(String, String)> = None;
-        let mut start_rename: Option<String> = None;
+        let mut start_rename: Option<(String, String)> = None;
         let mut save_rename: Option<String> = None;
         let mut cancel_rename = false;
-        let mut delete_target: Option<String> = None;
+        let mut arm_delete: Option<String> = None;
+        let mut confirm_delete: Option<String> = None;
+
         if self.library.playlists.is_empty() {
-            ui.label(
-                RichText::new("None yet — create one above, import legacy playlists, or use “+ List” on a video after importing.")
-                    .color(Color32::from_gray(135)),
-            );
-        } else {
-            egui::ScrollArea::vertical()
-                .id_salt("library-playlists")
-                .max_height(260.0)
+            settings_section(ui, "No playlists yet", |ui| {
+                empty_note(
+                    ui,
+                    "Create one above, import legacy playlists, or use “+ List” on any video.",
+                );
+            });
+        }
+        for playlist in self.library.playlists.clone() {
+            let pid = playlist.id.clone();
+            egui::Frame::default()
+                .fill(Color32::from_rgb(24, 25, 30))
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 44, 52)))
+                .corner_radius(egui::CornerRadius::same(6))
+                .inner_margin(egui::Margin::same(14))
                 .show(ui, |ui| {
-                    for playlist in &self.library.playlists {
-                        let pid = playlist.id.clone();
-                        if self.renaming_playlist.as_deref() == Some(pid.as_str()) {
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.rename_text)
-                                        .desired_width(200.0),
-                                );
-                                if ui.small_button("Save").clicked() {
-                                    save_rename = Some(pid.clone());
-                                }
-                                if ui.small_button("Cancel").clicked() {
-                                    cancel_rename = true;
-                                }
-                            });
-                        } else {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} ({}){}",
-                                        playlist.name,
-                                        playlist.videos.len(),
-                                        if playlist.protected {
-                                            " · protected"
-                                        } else {
-                                            ""
-                                        }
-                                    ))
-                                    .strong(),
-                                );
-                                if ui.small_button("Rename").clicked() {
-                                    start_rename = Some(pid.clone());
-                                }
-                                if !playlist.protected {
-                                    if self.delete_confirm.as_deref() == Some(pid.as_str()) {
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new("Confirm delete")
-                                                        .color(Color32::from_rgb(255, 120, 110)),
-                                                )
-                                                .small(),
-                                            )
-                                            .clicked()
-                                        {
-                                            delete_target = Some(pid.clone());
-                                        }
-                                    } else if ui.small_button("Delete").clicked() {
-                                        delete_target = Some(format!("confirm:{pid}"));
-                                    }
-                                }
-                            });
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(
+                            RichText::new(&playlist.name)
+                                .size(13.0)
+                                .strong()
+                                .color(Color32::from_rgb(241, 241, 241)),
+                        );
+                        ui.label(
+                            RichText::new(format!("{} videos", playlist.videos.len()))
+                                .size(9.0)
+                                .color(Color32::from_gray(140)),
+                        );
+                        if playlist.protected {
+                            ui.label(
+                                RichText::new("Built-in")
+                                    .size(9.0)
+                                    .color(Color32::from_rgb(150, 170, 215)),
+                            );
                         }
-                        for video in playlist.videos.iter().take(20) {
-                            ui.horizontal(|ui| {
-                                ui.label(format!("    {} — {}", video.title, video.author));
-                                if ui.small_button("✕").clicked() {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if !playlist.protected {
+                                let confirming =
+                                    self.delete_confirm.as_deref() == Some(pid.as_str());
+                                if confirming {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Confirm delete")
+                                                    .color(Color32::from_rgb(255, 120, 110)),
+                                            )
+                                            .small(),
+                                        )
+                                        .clicked()
+                                    {
+                                        confirm_delete = Some(pid.clone());
+                                    }
+                                } else if ui.small_button("Delete").clicked() {
+                                    arm_delete = Some(pid.clone());
+                                }
+                            }
+                            if self.renaming_playlist.as_deref() != Some(pid.as_str())
+                                && ui.small_button("Rename").clicked()
+                            {
+                                start_rename = Some((pid.clone(), playlist.name.clone()));
+                            }
+                        });
+                    });
+                    if self.renaming_playlist.as_deref() == Some(pid.as_str()) {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let response = ui.add(
+                                egui::TextEdit::singleline(&mut self.rename_text)
+                                    .desired_width(260.0),
+                            );
+                            let enter = response.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if ui.small_button("Save").clicked() || enter {
+                                save_rename = Some(pid.clone());
+                            }
+                            if ui.small_button("Cancel").clicked() {
+                                cancel_rename = true;
+                            }
+                        });
+                    }
+                    ui.add_space(2.0);
+                    if playlist.videos.is_empty() {
+                        empty_note(
+                            ui,
+                            "No videos yet — use “+ List” on a video to add it here.",
+                        );
+                    } else {
+                        for video in playlist.videos.iter().take(30) {
+                            let author = if video.author.is_empty() {
+                                "Unknown channel"
+                            } else {
+                                &video.author
+                            };
+                            action_row(ui, &video.title, author, |ui| {
+                                if ui
+                                    .small_button("✕")
+                                    .on_hover_text("Remove from playlist")
+                                    .clicked()
+                                {
                                     remove_target = Some((pid.clone(), video.video_id.clone()));
                                 }
+                                false
                             });
                         }
-                        if playlist.videos.len() > 20 {
-                            ui.label(format!("    … +{} more", playlist.videos.len() - 20));
+                        if playlist.videos.len() > 30 {
+                            empty_note(ui, &format!("… and {} more", playlist.videos.len() - 30));
                         }
-                        ui.add_space(4.0);
                     }
                 });
+            ui.add_space(10.0);
         }
-        if let Some(pid) = start_rename {
-            self.rename_text = self
-                .library
-                .playlists
-                .iter()
-                .find(|p| p.id == pid)
-                .map(|p| p.name.clone())
-                .unwrap_or_default();
+
+        if let Some((pid, name)) = start_rename {
+            self.rename_text = name;
             self.renaming_playlist = Some(pid);
         }
         if cancel_rename {
             self.renaming_playlist = None;
         }
         if let Some(pid) = save_rename {
-            if self
-                .library
-                .rename_playlist(&pid, &self.rename_text.clone())
-            {
+            let name = self.rename_text.trim().to_owned();
+            if !name.is_empty() && self.library.rename_playlist(&pid, &name) {
                 self.save_library_best_effort();
-                self.status_message = "Playlist renamed".to_owned();
+                self.notify(format!("Renamed playlist to “{name}”"));
             }
             self.renaming_playlist = None;
         }
-        if let Some(target) = delete_target {
-            if let Some(pid) = target.strip_prefix("confirm:") {
-                self.delete_confirm = Some(pid.to_owned());
-            } else if self.library.delete_playlist(&target) {
-                self.delete_confirm = None;
-                if self.renaming_playlist.as_deref() == Some(target.as_str()) {
+        if let Some(pid) = arm_delete {
+            self.delete_confirm = Some(pid);
+        }
+        if let Some(pid) = confirm_delete {
+            self.delete_confirm = None;
+            if self.library.delete_playlist(&pid) {
+                if self.renaming_playlist.as_deref() == Some(pid.as_str()) {
                     self.renaming_playlist = None;
                 }
                 self.save_library_best_effort();
-                self.status_message = "Playlist deleted".to_owned();
+                self.notify("Playlist deleted".to_owned());
             } else {
                 self.error_message = Some("Cannot delete a protected playlist".to_owned());
             }
@@ -180,188 +270,188 @@ impl VeytuneApp {
         if let Some((pid, video_id)) = remove_target {
             if self.library.remove_from_playlist(&pid, &video_id) {
                 self.save_library_best_effort();
-                self.status_message = "Removed from playlist".to_owned();
+                self.notify("Removed from playlist".to_owned());
             }
         }
     }
 
     pub(super) fn draw_library(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Local library").size(15.0).strong());
-        ui.label(
-            RichText::new("Downloaded files, imported subscriptions and locally recorded history.")
-                .size(10.0)
-                .color(Color32::from_gray(145)),
+        hint(
+            ui,
+            "Downloaded files, imported subscriptions, profiles and locally recorded history.",
         );
-        ui.add_space(10.0);
-        if ui.button("Refresh file list").clicked() {
-            self.refresh_library_files();
-        }
-        ui.add_space(14.0);
+        ui.add_space(12.0);
 
         // `library_files` is a cache refreshed on tab entry / download
         // completion — never scan the filesystem during repaint.
-        let directory = PathBuf::from(self.settings.download_directory.trim());
-        ui.label(RichText::new("Downloaded files").strong());
-        if !directory.is_dir() {
-            ui.label(
-                RichText::new("The download directory does not exist yet.")
-                    .color(Color32::from_gray(135)),
-            );
-        } else if self.library_files.is_empty() {
-            ui.label(
-                RichText::new("No media files found in the download directory.")
-                    .color(Color32::from_gray(135)),
-            );
-        } else {
-            egui::ScrollArea::vertical()
-                .id_salt("library-files")
-                .max_height(180.0)
-                .show(ui, |ui| {
-                    for path in &self.library_files {
-                        let name = path
-                            .file_name()
-                            .unwrap_or_else(|| std::ffi::OsStr::new(""))
-                            .to_string_lossy()
-                            .into_owned();
-                        ui.horizontal(|ui| {
-                            ui.label("♪");
-                            ui.label(name);
-                        });
-                    }
-                });
+        let mut refresh_files = false;
+        let file_count = self.library_files.len();
+        settings_section(ui, &format!("Downloaded files ({file_count})"), |ui| {
+            hint(ui, self.settings.download_directory.clone());
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.small_button("Refresh file list").clicked() {
+                    refresh_files = true;
+                }
+            });
+            ui.add_space(6.0);
+            let directory = PathBuf::from(self.settings.download_directory.trim());
+            if !directory.is_dir() {
+                empty_note(ui, "The download directory does not exist yet.");
+            } else if self.library_files.is_empty() {
+                empty_note(ui, "No media files found in the download directory.");
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("library-files")
+                    .max_height(170.0)
+                    .show(ui, |ui| {
+                        for path in &self.library_files {
+                            let name = path
+                                .file_name()
+                                .unwrap_or_else(|| std::ffi::OsStr::new(""))
+                                .to_string_lossy()
+                                .into_owned();
+                            action_row(ui, &format!("♪  {name}"), "", |_| false);
+                        }
+                    });
+            }
+        });
+        if refresh_files {
+            self.refresh_library_files();
         }
 
-        ui.add_space(16.0);
-        ui.label(
-            RichText::new(format!(
-                "Subscriptions ({})",
-                self.library.subscriptions.len()
-            ))
-            .strong(),
-        );
         let mut unsubscribe_id: Option<String> = None;
-        if self.library.subscriptions.is_empty() {
-            ui.label(RichText::new("None yet. Import legacy FreeTube data from Settings, or subscribe in the legacy app first.").color(Color32::from_gray(135)));
-        } else {
-            egui::ScrollArea::vertical()
-                .id_salt("library-subs")
-                .max_height(180.0)
-                .show(ui, |ui| {
-                    for channel in &self.library.subscriptions {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("●  {}", channel.name));
-                            if ui.small_button("Unsubscribe").clicked() {
-                                unsubscribe_id = Some(channel.id.clone());
-                            }
-                        });
-                    }
-                });
-        }
+        let sub_count = self.library.subscriptions.len();
+        settings_section(ui, &format!("Subscriptions ({sub_count})"), |ui| {
+            if self.library.subscriptions.is_empty() {
+                empty_note(
+                    ui,
+                    "None yet. Import legacy FreeTube data from Settings, or subscribe on a channel page.",
+                );
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("library-subs")
+                    .max_height(170.0)
+                    .show(ui, |ui| {
+                        for channel in &self.library.subscriptions {
+                            action_row(ui, &channel.name, "", |ui| {
+                                if ui.small_button("Unsubscribe").clicked() {
+                                    unsubscribe_id = Some(channel.id.clone());
+                                }
+                                false
+                            });
+                        }
+                    });
+            }
+        });
         if let Some(channel_id) = unsubscribe_id {
             if self.library.unsubscribe(&channel_id) {
                 self.save_library_best_effort();
-                self.status_message = "Unsubscribed".to_owned();
+                self.notify("Unsubscribed".to_owned());
             }
         }
 
-        ui.add_space(16.0);
-        ui.label(RichText::new(format!("History ({})", self.library.history.len())).strong());
-        if self.library.history.is_empty() {
-            ui.label(RichText::new("Nothing played or imported yet. Videos you open here are recorded automatically.").color(Color32::from_gray(135)));
-        } else {
-            egui::ScrollArea::vertical()
-                .id_salt("library-history")
-                .max_height(220.0)
-                .show(ui, |ui| {
-                    for entry in &self.library.history {
-                        let author = if entry.author.is_empty() {
-                            "Unknown channel"
-                        } else {
-                            &entry.author
-                        };
-                        ui.label(format!("{} — {}", entry.title, author));
-                    }
-                });
-        }
+        let history_count = self.library.history.len();
+        settings_section(ui, &format!("History ({history_count})"), |ui| {
+            if self.library.history.is_empty() {
+                empty_note(
+                    ui,
+                    "Nothing played or imported yet. Videos you open here are recorded automatically.",
+                );
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("library-history")
+                    .max_height(200.0)
+                    .show(ui, |ui| {
+                        for entry in &self.library.history {
+                            action_row(ui, &entry.title, &entry.author, |_| false);
+                        }
+                    });
+            }
+        });
 
-        ui.add_space(16.0);
-        ui.label(RichText::new(format!("Profiles ({})", self.library.profiles.len())).strong());
-        if self.library.profiles.is_empty() {
-            ui.label(RichText::new("None imported yet.").color(Color32::from_gray(135)));
-        } else {
-            let mut activate_id: Option<String> = None;
-            egui::ScrollArea::vertical()
-                .id_salt("library-profiles")
-                .max_height(130.0)
-                .show(ui, |ui| {
-                    for profile in &self.library.profiles {
-                        ui.horizontal(|ui| {
-                            let marker = if profile.id == self.settings.active_profile {
-                                "▶"
-                            } else {
-                                "●"
-                            };
-                            ui.label(format!(
-                                "{marker} {} ({} channels)",
-                                profile.name,
-                                profile.channel_ids.len()
-                            ));
-                            if profile.id != self.settings.active_profile
-                                && ui.small_button("Use").clicked()
-                            {
-                                activate_id = Some(profile.id.clone());
-                            }
-                        });
-                    }
-                });
-            if let Some(id) = activate_id {
-                self.settings.active_profile = id;
-                if let Err(error) = storage::save_settings(&self.settings) {
-                    self.error_message = Some(error.to_string());
-                } else {
-                    self.status_message = "Active profile changed".to_owned();
-                }
+        let mut activate_id: Option<String> = None;
+        let profile_count = self.library.profiles.len();
+        settings_section(ui, &format!("Profiles ({profile_count})"), |ui| {
+            if self.library.profiles.is_empty() {
+                empty_note(ui, "None imported yet.");
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("library-profiles")
+                    .max_height(130.0)
+                    .show(ui, |ui| {
+                        for profile in &self.library.profiles {
+                            let active = profile.id == self.settings.active_profile;
+                            let marker = if active { "▶" } else { "●" };
+                            action_row(
+                                ui,
+                                &format!("{marker}  {}", profile.name),
+                                &format!("{} channels", profile.channel_ids.len()),
+                                |ui| {
+                                    if !active && ui.small_button("Use").clicked() {
+                                        activate_id = Some(profile.id.clone());
+                                    }
+                                    false
+                                },
+                            );
+                        }
+                    });
+            }
+        });
+        if let Some(id) = activate_id {
+            self.settings.active_profile = id;
+            match storage::save_settings(&self.settings) {
+                Err(error) => self.error_message = Some(error.to_string()),
+                Ok(()) => self.notify("Active profile changed".to_owned()),
             }
         }
 
-        ui.add_space(16.0);
-        ui.label(RichText::new(format!("Playlists ({})", self.library.playlists.len())).strong());
-        if ui.button("Open Playlists page").clicked() {
+        let mut open_playlists = false;
+        let playlist_count = self.library.playlists.len();
+        settings_section(ui, &format!("Playlists ({playlist_count})"), |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_width(ui.available_width());
+                hint(ui, "Favorites and Watch Later are pinned in the sidebar.");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("Open Playlists page").clicked() {
+                        open_playlists = true;
+                    }
+                });
+            });
+        });
+        if open_playlists {
             self.current_tab = Tab::Playlists;
         }
 
-        ui.add_space(16.0);
-        ui.label(
-            RichText::new(format!(
-                "Search history ({})",
-                self.library.search_history.len()
-            ))
-            .strong(),
-        );
-        if self.library.search_history.is_empty() {
-            ui.label(
-                RichText::new("No searches recorded or imported yet.")
-                    .color(Color32::from_gray(135)),
-            );
-        } else {
-            egui::ScrollArea::vertical()
-                .id_salt("library-search-history")
-                .max_height(140.0)
-                .show(ui, |ui| {
-                    for entry in &self.library.search_history {
-                        ui.label(format!("• {}", entry.query));
-                    }
-                });
-            if ui.button("Clear search history").clicked() {
-                self.library.search_history.clear();
-                self.save_library_best_effort();
-                self.status_message = "Search history cleared".to_owned();
+        let mut clear_search_history = false;
+        let search_count = self.library.search_history.len();
+        settings_section(ui, &format!("Search history ({search_count})"), |ui| {
+            if self.library.search_history.is_empty() {
+                empty_note(ui, "No searches recorded or imported yet.");
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("library-search-history")
+                    .max_height(140.0)
+                    .show(ui, |ui| {
+                        for entry in &self.library.search_history {
+                            action_row(ui, &entry.query, "", |_| false);
+                        }
+                    });
+                ui.add_space(6.0);
+                if ui.small_button("Clear search history").clicked() {
+                    clear_search_history = true;
+                }
             }
+        });
+        if clear_search_history {
+            self.library.search_history.clear();
+            self.save_library_best_effort();
+            self.notify("Search history cleared".to_owned());
         }
     }
 
     pub(super) fn draw_settings(&mut self, ui: &mut egui::Ui) {
-        ui.set_width(720.0);
         ui.label(RichText::new("Settings").size(15.0).strong());
         ui.add_space(12.0);
 

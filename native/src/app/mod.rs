@@ -78,10 +78,125 @@ struct FileChooser {
 }
 
 /// "+ List" playlist picker pop-up state.
-struct PlaylistPicker {
+pub(super) struct PlaylistPicker {
     video: Video,
     new_name: String,
     message: Option<String>,
+    /// Library changed — caller persists it.
+    dirty: bool,
+    /// Done pressed — caller drops the picker.
+    close: bool,
+}
+
+/// Picker body, shared by the floating window (other tabs) and the
+/// inline Watch-page panel (which sits below the player instead of
+/// overlapping the mpv child window).
+pub(super) fn draw_playlist_picker_body(
+    ui: &mut egui::Ui,
+    picker: &mut PlaylistPicker,
+    library: &mut storage::LibraryState,
+    list_height: f32,
+) {
+    ui.label(RichText::new("Add to playlist").size(13.0).strong());
+    ui.label(
+        RichText::new(picker.video.title.clone())
+            .size(9.0)
+            .color(Color32::from_gray(170)),
+    );
+    ui.add_space(4.0);
+    ui.separator();
+    let video_id = picker.video.id.clone();
+    let mut toggle: Option<String> = None;
+    egui::ScrollArea::vertical()
+        .id_salt("playlist-picker")
+        .auto_shrink([false, false])
+        .max_height(list_height)
+        .show(ui, |ui| {
+            if library.playlists.is_empty() {
+                ui.label(
+                    RichText::new("No playlists yet — create one below.")
+                        .size(9.5)
+                        .color(Color32::from_gray(140)),
+                );
+            }
+            for playlist in &library.playlists {
+                let in_it = playlist.videos.iter().any(|v| v.video_id == video_id);
+                ui.horizontal(|ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(format!("{} ({})", playlist.name, playlist.videos.len()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .small_button(if in_it { "✓ Remove" } else { "Add" })
+                            .clicked()
+                        {
+                            toggle = Some(playlist.id.clone());
+                        }
+                    });
+                });
+            }
+        });
+    if let Some(pid) = toggle {
+        let in_it = library
+            .playlists
+            .iter()
+            .find(|p| p.id == pid)
+            .is_some_and(|p| p.videos.iter().any(|v| v.video_id == video_id));
+        let playlist_name = library
+            .playlists
+            .iter()
+            .find(|p| p.id == pid)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        let msg = if in_it {
+            library.remove_from_playlist(&pid, &video_id);
+            format!("Removed from {playlist_name}")
+        } else if library.add_to_playlist(&pid, VeytuneApp::playlist_video(&picker.video)) {
+            format!("Added to {playlist_name}")
+        } else {
+            "Already in playlist".to_owned()
+        };
+        picker.message = Some(msg);
+        picker.dirty = true;
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut picker.new_name)
+                .hint_text("New playlist name…")
+                .desired_width(240.0),
+        );
+        if ui.button("Create & add").clicked() {
+            let name = picker.new_name.trim().to_owned();
+            if !name.is_empty() {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let id = format!("pl-{now_ms}");
+                if library.create_playlist(&id, &name)
+                    && library.add_to_playlist(&id, VeytuneApp::playlist_video(&picker.video))
+                {
+                    picker.message = Some(format!("Created {name} and added video"));
+                    picker.new_name.clear();
+                    picker.dirty = true;
+                } else {
+                    picker.message = Some("Could not create playlist".to_owned());
+                }
+            }
+        }
+    });
+    if let Some(msg) = &picker.message {
+        ui.label(
+            RichText::new(msg.clone())
+                .size(9.0)
+                .color(Color32::from_rgb(120, 220, 160)),
+        );
+    }
+    ui.horizontal(|ui| {
+        if ui.button("Done").clicked() {
+            picker.close = true;
+        }
+    });
 }
 
 struct DownloadTask {
@@ -1300,136 +1415,33 @@ impl VeytuneApp {
             video,
             new_name: String::new(),
             message: None,
+            dirty: false,
+            close: false,
         });
     }
 
-    /// "+ List" pop-up: toggle this video in any playlist, or create
-    /// a new playlist and add it there.
+    /// "+ List" pop-up for non-Watch tabs: toggle this video in any
+    /// playlist, or create a new playlist and add it there. On the
+    /// Watch tab the picker is drawn inline below the player instead
+    /// (see `draw_watch`) so it can never overlap the mpv child window.
     fn draw_playlist_picker(&mut self, ctx: &egui::Context) {
         let Some(mut picker) = self.playlist_picker.take() else {
             return;
         };
-        let mut close = false;
-        let video = picker.video.clone();
         egui::Window::new("Add to playlist")
             .collapsible(false)
             .resizable(false)
-            .fixed_size([420.0, 340.0])
-            // Bottom-anchored, not centered: the mpv embed child
-            // window composites above egui and would occlude a
-            // centered popup's top half while watching.
-            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -24.0])
+            .fixed_size([440.0, 330.0])
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new(video.title.clone())
-                        .size(9.0)
-                        .color(Color32::from_gray(170)),
-                );
-                ui.separator();
-                let mut toggle: Option<String> = None;
-                egui::ScrollArea::vertical()
-                    .id_salt("playlist-picker")
-                    .auto_shrink([false, false])
-                    .max_height(180.0)
-                    .show(ui, |ui| {
-                        if self.library.playlists.is_empty() {
-                            ui.label("No playlists yet — create one below.");
-                        }
-                        for playlist in self.library.playlists.clone() {
-                            let in_it = playlist.videos.iter().any(|v| v.video_id == video.id);
-                            ui.horizontal(|ui| {
-                                ui.label(format!("{} ({})", playlist.name, playlist.videos.len()));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui
-                                        .small_button(if in_it { "✓ Remove" } else { "Add" })
-                                        .clicked()
-                                    {
-                                        toggle = Some(playlist.id.clone());
-                                    }
-                                });
-                            });
-                        }
-                    });
-                if let Some(pid) = toggle {
-                    let in_it = self
-                        .library
-                        .playlists
-                        .iter()
-                        .find(|p| p.id == pid)
-                        .is_some_and(|p| p.videos.iter().any(|v| v.video_id == video.id));
-                    let msg = if in_it {
-                        self.library.remove_from_playlist(&pid, &video.id);
-                        format!(
-                            "Removed from {}",
-                            self.library
-                                .playlists
-                                .iter()
-                                .find(|p| p.id == pid)
-                                .map(|p| p.name.clone())
-                                .unwrap_or_default()
-                        )
-                    } else if self
-                        .library
-                        .add_to_playlist(&pid, Self::playlist_video(&video))
-                    {
-                        format!(
-                            "Added to {}",
-                            self.library
-                                .playlists
-                                .iter()
-                                .find(|p| p.id == pid)
-                                .map(|p| p.name.clone())
-                                .unwrap_or_default()
-                        )
-                    } else {
-                        "Already in playlist".to_owned()
-                    };
-                    self.save_library_best_effort();
-                    picker.message = Some(msg);
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut picker.new_name)
-                            .hint_text("New playlist name…")
-                            .desired_width(240.0),
-                    );
-                    if ui.button("Create & add").clicked() {
-                        let name = picker.new_name.trim().to_owned();
-                        if !name.is_empty() {
-                            let now_ms = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map(|d| d.as_millis() as u64)
-                                .unwrap_or(0);
-                            let id = format!("pl-{now_ms}");
-                            if self.library.create_playlist(&id, &name)
-                                && self
-                                    .library
-                                    .add_to_playlist(&id, Self::playlist_video(&video))
-                            {
-                                self.save_library_best_effort();
-                                picker.message = Some(format!("Created {name} and added video"));
-                                picker.new_name.clear();
-                            } else {
-                                picker.message = Some("Could not create playlist".to_owned());
-                            }
-                        }
-                    }
-                });
-                if let Some(msg) = &picker.message {
-                    ui.label(
-                        RichText::new(msg.clone())
-                            .size(9.0)
-                            .color(Color32::from_rgb(120, 220, 160)),
-                    );
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Done").clicked() {
-                        close = true;
-                    }
-                });
+                ui.set_min_width(ui.available_width());
+                draw_playlist_picker_body(ui, &mut picker, &mut self.library, 170.0);
             });
-        if !close {
+        if picker.dirty {
+            self.save_library_best_effort();
+            picker.dirty = false;
+        }
+        if !picker.close {
             self.playlist_picker = Some(picker);
         }
     }

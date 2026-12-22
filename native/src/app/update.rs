@@ -661,7 +661,11 @@ impl eframe::App for VeytuneApp {
                     });
             });
 
-        self.draw_playlist_picker(ctx);
+        // On Watch the picker is drawn inline below the player in
+        // draw_watch (avoids overlapping the X11 mpv child window).
+        if self.current_tab != Tab::Watch {
+            self.draw_playlist_picker(ctx);
+        }
         if let Some((msg, at)) = &self.toast {
             if at.elapsed() < std::time::Duration::from_secs(3) {
                 let msg = msg.clone();
