@@ -80,3 +80,10 @@ cargo build --release
 ```
 
 (`./test.sh` at the repository root runs the same set.) CI configuration for these checks is in `../.gitlab-ci.yml` on the GitLab mirror (GitHub is the default remote); tag pipelines additionally publish the release binary as a GitLab generic package and attach it to a GitLab Release.
+
+## Themes
+
+Settings → Appearance offers Dark (default), Light, Black, Nord, Dracula and
+Gruvbox. A theme applies immediately and is saved in `settings.json` as
+`"theme"`. To add one, append a `Palette` to `THEMES` in `src/theme.rs`;
+`cargo test` checks that its text stays readable.

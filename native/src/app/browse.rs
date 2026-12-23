@@ -13,7 +13,7 @@ impl VeytuneApp {
         egui::TopBottomPanel::top("header")
             .frame(
                 egui::Frame::default()
-                    .fill(Color32::from_rgb(15, 15, 15))
+                    .fill(theme::p().bar)
                     .inner_margin(egui::Margin::symmetric(10, 3)),
             )
             .show(ctx, |ui| {
@@ -72,7 +72,7 @@ impl VeytuneApp {
                         RichText::new("Veytune")
                             .size(14.0)
                             .strong()
-                            .color(Color32::from_rgb(241, 241, 241)),
+                            .color(theme::p().text),
                     );
                 }
                 {
@@ -89,8 +89,8 @@ impl VeytuneApp {
                             .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
                     );
                     egui::Frame::default()
-                        .fill(Color32::from_rgb(18, 18, 18))
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(48, 48, 48)))
+                        .fill(theme::p().input)
+                        .stroke(Stroke::new(1.0_f32, theme::p().border))
                         .corner_radius(egui::CornerRadius::same(3))
                         .inner_margin(egui::Margin::symmetric(8, 2))
                         .show(&mut pill, |ui| {
@@ -107,11 +107,7 @@ impl VeytuneApp {
                                     submit = true;
                                 }
                                 if ui
-                                    .add(
-                                        egui::Button::new("🔍")
-                                            .small()
-                                            .fill(Color32::from_rgb(34, 34, 34)),
-                                    )
+                                    .add(egui::Button::new("🔍").small().fill(theme::p().chip))
                                     .clicked()
                                 {
                                     submit = true;
@@ -130,10 +126,7 @@ impl VeytuneApp {
                     );
                     // Avatar button -> Library.
                     if right
-                        .add(
-                            egui::Button::new(RichText::new("F").strong())
-                                .fill(Color32::from_rgb(39, 39, 39)),
-                        )
+                        .add(egui::Button::new(RichText::new("F").strong()).fill(theme::p().chip))
                         .clicked()
                     {
                         go_library = true;
@@ -190,7 +183,7 @@ impl VeytuneApp {
             .exact_width(width)
             .frame(
                 egui::Frame::default()
-                    .fill(Color32::from_rgb(15, 15, 15))
+                    .fill(theme::p().bar)
                     .inner_margin(egui::Margin::symmetric(6, 6)),
             )
             .show(ctx, |ui| {
@@ -223,7 +216,7 @@ impl VeytuneApp {
                         ui.painter().circle_filled(
                             egui::pos2(cx, rect.center().y),
                             4.5,
-                            Color32::from_rgb(80, 200, 120),
+                            theme::p().success,
                         );
                     }
                     if !collapsed {
@@ -235,7 +228,7 @@ impl VeytuneApp {
                                 self.library.playlists.len()
                             ))
                             .size(9.0)
-                            .color(Color32::from_gray(120)),
+                            .color(theme::p().text_muted),
                         );
                     }
                 });
@@ -253,7 +246,7 @@ impl VeytuneApp {
         let selected =
             self.current_tab == tab || (tab == Tab::Search && self.current_tab == Tab::Watch);
         let fill = if selected {
-            Color32::from_rgb(39, 39, 39)
+            theme::p().chip
         } else {
             Color32::TRANSPARENT
         };
@@ -283,7 +276,7 @@ impl VeytuneApp {
                 painter.rect_filled(rect, egui::CornerRadius::same(3), fill);
             }
             let font = egui::FontId::proportional(11.0);
-            let text_color = Color32::from_rgb(241, 241, 241);
+            let text_color = theme::p().text;
             let icon_galley = painter.layout_no_wrap(icon.to_owned(), font.clone(), text_color);
             painter.galley(
                 egui::pos2(
@@ -382,11 +375,7 @@ impl VeytuneApp {
         } else {
             format!("{views} · {age}")
         };
-        ui.label(
-            RichText::new(meta)
-                .size(10.0)
-                .color(Color32::from_rgb(170, 170, 170)),
-        );
+        ui.label(RichText::new(meta).size(10.0).color(theme::p().text_dim));
         ui.add_space(4.0);
         let channel = if video.uploader.is_empty() {
             "Unknown channel"
@@ -395,11 +384,7 @@ impl VeytuneApp {
         };
         ui.horizontal(|ui| {
             draw_avatar(ui, channel, 22.0);
-            ui.label(
-                RichText::new(channel)
-                    .size(10.0)
-                    .color(Color32::from_rgb(170, 170, 170)),
-            );
+            ui.label(RichText::new(channel).size(10.0).color(theme::p().text_dim));
         });
         if !video.chapters.is_empty() || !video.caption_languages.is_empty() {
             let mut extra = Vec::new();
@@ -421,7 +406,7 @@ impl VeytuneApp {
             ui.label(
                 RichText::new(extra.join(" · "))
                     .size(10.0)
-                    .color(Color32::from_rgb(170, 170, 170)),
+                    .color(theme::p().text_dim),
             );
         }
         ui.add_space(6.0);
@@ -499,7 +484,7 @@ impl VeytuneApp {
             RichText::new(kind.title())
                 .size(15.0)
                 .strong()
-                .color(Color32::from_rgb(241, 241, 241)),
+                .color(theme::p().text),
         );
         ui.horizontal(|ui| {
             let loading_now = self.feed_mut(kind).loading;
@@ -522,19 +507,18 @@ impl VeytuneApp {
             if let Some(error) = error {
                 ui.label(
                     RichText::new(format!("Could not load {}: {error}", kind.label()))
-                        .color(Color32::from_rgb(240, 120, 110)),
+                        .color(theme::p().error),
                 );
                 ui.label(
                     RichText::new(format!(
                         "{} loads from YouTube search (US) by default, or via a configured Invidious instance (Settings → type={}, region US). Retry if the network hiccups.",
                         kind.title(), kind.label()
                     ))
-                    .color(Color32::from_gray(160)),
+                    .color(theme::p().text_dim),
                 );
             } else {
                 ui.label(
-                    RichText::new("Nothing loaded yet — press Refresh.")
-                        .color(Color32::from_gray(160)),
+                    RichText::new("Nothing loaded yet — press Refresh.").color(theme::p().text_dim),
                 );
             }
             return;
@@ -551,13 +535,13 @@ impl VeytuneApp {
             RichText::new(format!("Watch history ({})", self.library.history.len()))
                 .size(15.0)
                 .strong()
-                .color(Color32::from_rgb(241, 241, 241)),
+                .color(theme::p().text),
         );
         ui.horizontal(|ui| {
             if self.history_confirm_clear {
                 if ui
                     .add(egui::Button::new(
-                        RichText::new("Confirm clear all").color(Color32::from_rgb(255, 120, 110)),
+                        RichText::new("Confirm clear all").color(theme::p().error),
                     ))
                     .clicked()
                 {
@@ -577,7 +561,7 @@ impl VeytuneApp {
         if self.library.history.is_empty() {
             ui.label(
                 RichText::new("Nothing here yet — videos you play are recorded automatically. Imported legacy history appears here too.")
-                    .color(Color32::from_gray(160)),
+                    .color(theme::p().text_dim),
             );
             return;
         }
@@ -639,7 +623,7 @@ impl VeytuneApp {
                     ui.label(
                         RichText::new(format!("{author}{when}"))
                             .size(10.0)
-                            .color(Color32::from_rgb(170, 170, 170)),
+                            .color(theme::p().text_dim),
                     );
                     if let (Some(progress), Some(duration)) = (entry.watch_progress, entry.duration)
                     {
@@ -652,7 +636,7 @@ impl VeytuneApp {
                                     crate::player::format_time(progress)
                                 ))
                                 .size(9.5)
-                                .color(Color32::from_gray(150)),
+                                .color(theme::p().text_dim),
                             );
                         }
                     }
@@ -725,7 +709,7 @@ impl VeytuneApp {
                 ui.label(
                     RichText::new(channel_id.clone())
                         .size(9.0)
-                        .color(Color32::from_gray(140)),
+                        .color(theme::p().text_muted),
                 );
             });
         });
@@ -786,7 +770,7 @@ impl VeytuneApp {
                 "Latest posts from subscribed channels (imported legacy cache — use Settings → Import legacy to fill this page).",
             )
             .size(9.0)
-            .color(Color32::from_gray(140)),
+            .color(theme::p().text_muted),
         );
         ui.add_space(10.0);
         if self.library.community_posts.is_empty() {
@@ -810,8 +794,8 @@ impl VeytuneApp {
         for post in &posts {
             let expanded = self.expanded_posts.contains(&post.post_id);
             egui::Frame::default()
-                .fill(Color32::from_rgb(24, 25, 30))
-                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 44, 52)))
+                .fill(theme::p().card)
+                .stroke(Stroke::new(1.0_f32, theme::p().border))
                 .corner_radius(egui::CornerRadius::same(6))
                 .inner_margin(egui::Margin::same(14))
                 .show(ui, |ui| {
@@ -838,9 +822,7 @@ impl VeytuneApp {
                                 meta.push_str(&format!("{c} comments"));
                             }
                             if !meta.is_empty() {
-                                ui.label(
-                                    RichText::new(meta).size(9.0).color(Color32::from_gray(160)),
-                                );
+                                ui.label(RichText::new(meta).size(9.0).color(theme::p().text_dim));
                             }
                         });
                     });
@@ -953,7 +935,7 @@ impl VeytuneApp {
         ui.label(
             RichText::new(format!("{} videos", playlist.videos.len()))
                 .size(9.0)
-                .color(Color32::from_gray(140)),
+                .color(theme::p().text_muted),
         );
         ui.add_space(12.0);
         if playlist.videos.is_empty() {
@@ -999,12 +981,16 @@ impl VeytuneApp {
             let mut go_downloads = false;
             ui.horizontal(|ui| {
                 let chip = |ui: &mut egui::Ui, label: &str, selected: bool| -> bool {
+                    let mut text = RichText::new(label).size(10.0);
+                    if selected {
+                        text = text.color(theme::p().bar);
+                    }
                     ui.add(
-                        egui::Button::new(RichText::new(label).size(10.0))
+                        egui::Button::new(text)
                             .fill(if selected {
-                                Color32::from_rgb(241, 241, 241)
+                                theme::p().text
                             } else {
-                                Color32::from_rgb(39, 39, 39)
+                                theme::p().chip
                             })
                             .corner_radius(egui::CornerRadius::same(3)),
                     )
@@ -1020,7 +1006,7 @@ impl VeytuneApp {
                 ui.label(
                     RichText::new("Latest from your subscriptions")
                         .size(9.0)
-                        .color(Color32::from_gray(140)),
+                        .color(theme::p().text_muted),
                 );
             });
             if go_feed {
@@ -1037,7 +1023,7 @@ impl VeytuneApp {
             if snapshot.is_empty() {
                 ui.label(
                     RichText::new("Search for videos above, or import your legacy FreeTube data (Settings) to fill Home with your subscriptions.")
-                        .color(Color32::from_gray(160))
+                        .color(theme::p().text_dim)
                         .size(11.0),
                 );
             } else if let Some(video) = self.draw_video_grid(ui, &snapshot) {
@@ -1113,7 +1099,7 @@ impl VeytuneApp {
                 if snapshot.is_empty() && !self.busy {
                     ui.label(
                         RichText::new("No results. Try different terms.")
-                            .color(Color32::from_gray(160)),
+                            .color(theme::p().text_dim),
                     );
                 }
             });
@@ -1152,7 +1138,7 @@ impl VeytuneApp {
             RichText::new("Subscriptions")
                 .size(15.0)
                 .strong()
-                .color(Color32::from_rgb(241, 241, 241)),
+                .color(theme::p().text),
         );
         let profile_name = self
             .library
@@ -1166,7 +1152,7 @@ impl VeytuneApp {
                 profile_name
             ))
             .size(10.0)
-            .color(Color32::from_gray(160)),
+            .color(theme::p().text_dim),
         );
         ui.add_space(8.0);
         let refreshing = self.feed_receiver.is_some();
@@ -1187,7 +1173,7 @@ impl VeytuneApp {
                 ui.label(
                     RichText::new(&self.feed_status)
                         .size(9.0)
-                        .color(Color32::from_gray(160)),
+                        .color(theme::p().text_dim),
                 );
             }
             if refreshing {
@@ -1201,7 +1187,7 @@ impl VeytuneApp {
         if snapshot.is_empty() {
             ui.label(
                 RichText::new("No cached feed videos yet. Import legacy FreeTube data (Settings) or press “Refresh feeds”.")
-                    .color(Color32::from_gray(160)),
+                    .color(theme::p().text_dim),
             );
         } else if let Some(video) = self.draw_video_grid(ui, &snapshot) {
             self.open_watch(video, snapshot);

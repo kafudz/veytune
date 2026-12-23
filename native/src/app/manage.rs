@@ -7,8 +7,8 @@ use super::*;
 /// column itself follows the window (no fixed width).
 fn settings_section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::default()
-        .fill(Color32::from_rgb(24, 25, 30))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 44, 52)))
+        .fill(theme::p().card)
+        .stroke(Stroke::new(1.0_f32, theme::p().border))
         .corner_radius(egui::CornerRadius::same(6))
         .inner_margin(egui::Margin::same(14))
         .show(ui, |ui| {
@@ -25,7 +25,7 @@ fn hint(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.label(
         RichText::new(text.into())
             .size(9.0)
-            .color(Color32::from_gray(140)),
+            .color(theme::p().text_muted),
     );
 }
 
@@ -45,7 +45,7 @@ fn action_row(
             ui.label(
                 RichText::new(subtitle)
                     .size(9.0)
-                    .color(Color32::from_gray(140)),
+                    .color(theme::p().text_muted),
             );
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -59,7 +59,7 @@ fn action_row(
 
 /// Muted placeholder text for an empty card list.
 fn empty_note(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(9.5).color(Color32::from_gray(125)));
+    ui.label(RichText::new(text).size(9.5).color(theme::p().text_muted));
 }
 
 impl VeytuneApp {
@@ -68,7 +68,7 @@ impl VeytuneApp {
             RichText::new("Playlists")
                 .size(15.0)
                 .strong()
-                .color(Color32::from_rgb(241, 241, 241)),
+                .color(theme::p().text),
         );
         hint(
             ui,
@@ -134,8 +134,8 @@ impl VeytuneApp {
         for playlist in self.library.playlists.clone() {
             let pid = playlist.id.clone();
             egui::Frame::default()
-                .fill(Color32::from_rgb(24, 25, 30))
-                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 44, 52)))
+                .fill(theme::p().card)
+                .stroke(Stroke::new(1.0_f32, theme::p().border))
                 .corner_radius(egui::CornerRadius::same(6))
                 .inner_margin(egui::Margin::same(14))
                 .show(ui, |ui| {
@@ -146,19 +146,15 @@ impl VeytuneApp {
                             RichText::new(&playlist.name)
                                 .size(13.0)
                                 .strong()
-                                .color(Color32::from_rgb(241, 241, 241)),
+                                .color(theme::p().text),
                         );
                         ui.label(
                             RichText::new(format!("{} videos", playlist.videos.len()))
                                 .size(9.0)
-                                .color(Color32::from_gray(140)),
+                                .color(theme::p().text_muted),
                         );
                         if playlist.protected {
-                            ui.label(
-                                RichText::new("Built-in")
-                                    .size(9.0)
-                                    .color(Color32::from_rgb(150, 170, 215)),
-                            );
+                            ui.label(RichText::new("Built-in").size(9.0).color(theme::p().link));
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if !playlist.protected {
@@ -169,7 +165,7 @@ impl VeytuneApp {
                                         .add(
                                             egui::Button::new(
                                                 RichText::new("Confirm delete")
-                                                    .color(Color32::from_rgb(255, 120, 110)),
+                                                    .color(theme::p().error),
                                             )
                                             .small(),
                                         )
@@ -462,7 +458,7 @@ impl VeytuneApp {
                     "Use an absolute path. yt-dlp writes files directly to this directory.",
                 )
                 .size(9.0)
-                .color(Color32::from_gray(140)),
+                .color(theme::p().text_muted),
             );
             ui.add_space(8.0);
             if ui.button("Save settings").clicked() {
@@ -488,6 +484,26 @@ impl VeytuneApp {
             }
         });
 
+        settings_section(ui, "Appearance", |ui| {
+            let mut picked = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Theme:");
+                for t in &theme::THEMES {
+                    if ui.selectable_label(theme::p().id == t.id, t.name).clicked() {
+                        picked = Some(t.id);
+                    }
+                }
+            });
+            if let Some(id) = picked {
+                theme::apply(ui.ctx(), id);
+                self.settings.theme = id.to_owned();
+                match storage::save_settings(&self.settings) {
+                    Ok(()) => self.notify("Theme changed".to_owned()),
+                    Err(error) => self.error_message = Some(error.to_string()),
+                }
+            }
+        });
+
         settings_section(ui, "Playback", |ui| {
             ui.horizontal(|ui| {
                 ui.label("Maximum height (0 = unlimited):");
@@ -500,7 +516,7 @@ impl VeytuneApp {
             ui.label(
                 RichText::new("H.264 is preferred at or below the cap so Intel iGPUs without AV1/VP9 hardware decode do not fall back to software decoding. Applies to the next Play/Download; press Save settings to persist.")
                     .size(9.0)
-                    .color(Color32::from_gray(140)),
+                    .color(theme::p().text_muted),
             );
             ui.horizontal(|ui| {
                 ui.label("UI scale:");
@@ -512,7 +528,7 @@ impl VeytuneApp {
                 ui.label(
                     RichText::new("(fonts & interface; applies live, Save persists)")
                         .size(9.0)
-                        .color(Color32::from_gray(140)),
+                        .color(theme::p().text_muted),
                 );
             });
         });
@@ -525,7 +541,7 @@ impl VeytuneApp {
             ui.label(
                 RichText::new("Marks sponsor/intro/outro segments as chapters in downloads and mpv playback. Press Save settings to persist.")
                     .size(9.0)
-                    .color(Color32::from_gray(140)),
+                    .color(theme::p().text_muted),
             );
             ui.add_space(8.0);
             ui.checkbox(
@@ -547,7 +563,7 @@ impl VeytuneApp {
             ui.label(
                 RichText::new("Host only, e.g. inv.nadeko.net (https assumed). Press Save settings to persist all of the above.")
                     .size(9.0)
-                    .color(Color32::from_gray(140)),
+                    .color(theme::p().text_muted),
             );
         });
 
@@ -562,7 +578,7 @@ impl VeytuneApp {
                     importer::legacy_user_data_dir().display()
                 ))
                 .size(9.0)
-                .color(Color32::from_gray(140)),
+                .color(theme::p().text_muted),
             );
             let importing = self.import_receiver.is_some();
             if ui
@@ -584,7 +600,7 @@ impl VeytuneApp {
             ui.label(
                 RichText::new("Export writes to a file you choose (active profile). Import accepts .opml/.xml, YouTube/NewPipe .json, .csv, and Veytune .db files.")
                     .size(9.0)
-                    .color(Color32::from_gray(140)),
+                    .color(theme::p().text_muted),
             );
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
@@ -615,7 +631,7 @@ impl VeytuneApp {
                         chosen
                     })
                     .size(9.0)
-                    .color(Color32::from_gray(170)),
+                    .color(theme::p().text_dim),
                 );
                 if ui.small_button("Choose file…").clicked() {
                     self.open_import_chooser();
@@ -691,7 +707,7 @@ impl VeytuneApp {
                 ui.label(
                     RichText::new(state.dir.display().to_string())
                         .size(9.0)
-                        .color(Color32::from_gray(170)),
+                        .color(theme::p().text_dim),
                 );
                 ui.separator();
                 let mut nav_dir: Option<PathBuf> = None;

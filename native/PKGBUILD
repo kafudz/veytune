@@ -21,7 +21,7 @@ depends=(
   'wayland'
   'yt-dlp'
 )
-makedepends=('cargo' 'git' 'rust')
+makedepends=('cargo' 'git')
 provides=('veytune-git')
 conflicts=('veytune-git')
 optdepends=('noto-fonts: default UI font'
@@ -33,6 +33,12 @@ optdepends=('noto-fonts: default UI font'
 options=('!strip' '!debug' '!lto')
 source=("veytune::git+https://github.com/kafudz/veytune.git#tag=v${pkgver}")
 sha256sums=('SKIP')
+
+prepare() {
+  cd "$srcdir/veytune/native"
+  export CARGO_HOME="$srcdir/cargo-home"
+  cargo fetch --locked
+}
 
 build() {
   cd "$srcdir/veytune/native"
@@ -47,7 +53,7 @@ build() {
   export RUSTFLAGS="--remap-path-prefix=$srcdir=/build"
 
   # Cargo.lock is committed alongside Cargo.toml for reproducible builds.
-  cargo build --release --locked --target-dir "$srcdir/cargo-target" --manifest-path Cargo.toml
+  cargo build --release --frozen --target-dir "$srcdir/cargo-target" --manifest-path Cargo.toml
 }
 
 check() {
@@ -57,7 +63,7 @@ check() {
   export CARGO_INCREMENTAL=0
   export RUSTFLAGS="--remap-path-prefix=$srcdir=/build"
 
-  cargo test --locked --target-dir "$srcdir/cargo-target" --manifest-path Cargo.toml
+  cargo test --frozen --target-dir "$srcdir/cargo-target" --manifest-path Cargo.toml
 }
 
 package() {

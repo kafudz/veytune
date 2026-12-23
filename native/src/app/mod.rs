@@ -12,6 +12,7 @@ mod manage;
 mod playback;
 mod update;
 mod watch;
+use crate::theme;
 use eframe::egui::{self, Align, Color32, Layout, RichText, Stroke, Vec2};
 use std::{
     path::PathBuf,
@@ -101,7 +102,7 @@ pub(super) fn draw_playlist_picker_body(
     ui.label(
         RichText::new(picker.video.title.clone())
             .size(9.0)
-            .color(Color32::from_gray(170)),
+            .color(theme::p().text_dim),
     );
     ui.add_space(4.0);
     ui.separator();
@@ -116,7 +117,7 @@ pub(super) fn draw_playlist_picker_body(
                 ui.label(
                     RichText::new("No playlists yet — create one below.")
                         .size(9.5)
-                        .color(Color32::from_gray(140)),
+                        .color(theme::p().text_muted),
                 );
             }
             for playlist in &library.playlists {
@@ -189,7 +190,7 @@ pub(super) fn draw_playlist_picker_body(
         ui.label(
             RichText::new(msg.clone())
                 .size(9.0)
-                .color(Color32::from_rgb(120, 220, 160)),
+                .color(theme::p().success),
         );
     }
     ui.horizontal(|ui| {
@@ -208,6 +209,8 @@ struct DownloadTask {
     finished: bool,
     failed: bool,
     cancel: Arc<AtomicBool>,
+    /// Delete the files once the worker reports it has stopped.
+    delete_requested: bool,
 }
 
 /// A search worker reply: `(generation, results)`.
@@ -309,8 +312,8 @@ struct PlayerSession {
     last_saved_progress: f64,
 }
 
-/// Thumbnail hosts we are willing to fetch from (HTTPS only, no redirects
-/// to elsewhere enforced by curl's host check here on the initial URL).
+/// Thumbnail hosts we are willing to fetch from (HTTPS only; the fetch
+/// does not follow redirects).
 fn valid_thumbnail_url(url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {
         return false;
@@ -397,12 +400,12 @@ pub(super) fn draw_avatar(ui: &mut egui::Ui, name: &str, size: f32) {
     let initial = name.chars().next().unwrap_or('?').to_ascii_uppercase();
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
     let painter = ui.painter();
-    painter.circle_filled(rect.center(), size / 2.0, Color32::from_rgb(63, 63, 63));
+    painter.circle_filled(rect.center(), size / 2.0, theme::p().chip_hover);
     let text = initial.to_string();
     let galley = painter.layout_no_wrap(
         text,
         egui::FontId::proportional(size * 0.5),
-        Color32::from_rgb(241, 241, 241),
+        theme::p().text,
     );
     painter.galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
 }
@@ -441,11 +444,7 @@ pub(super) fn draw_thumbnail(
         clicked = true;
     }
     let painter = ui.painter().clone();
-    painter.rect_filled(
-        rect,
-        egui::CornerRadius::same(3),
-        Color32::from_rgb(31, 31, 31),
-    );
+    painter.rect_filled(rect, egui::CornerRadius::same(3), theme::p().placeholder);
     match texture {
         Some((texture, size)) => {
             painter.image(texture.id(), rect, cover_uv(size, rect), Color32::WHITE);
@@ -454,12 +453,12 @@ pub(super) fn draw_thumbnail(
             let galley = painter.layout_no_wrap(
                 "▶".to_owned(),
                 egui::FontId::proportional(26.0),
-                Color32::from_gray(110),
+                theme::p().text_muted,
             );
             painter.galley(
                 rect.center() - galley.size() / 2.0,
                 galley,
-                Color32::from_gray(110),
+                theme::p().text_muted,
             );
         }
     }
@@ -518,11 +517,7 @@ pub(super) fn draw_video_card(
                 if title_resp.clicked() {
                     clicked = true;
                 }
-                ui.label(
-                    RichText::new(channel)
-                        .size(9.5)
-                        .color(Color32::from_rgb(170, 170, 170)),
-                );
+                ui.label(RichText::new(channel).size(9.5).color(theme::p().text_dim));
                 let mut meta = video.duration_label();
                 if let Some(views) = video.view_count {
                     meta = format!("{} views", fmt_compact(views));
@@ -530,11 +525,7 @@ pub(super) fn draw_video_card(
                 if let Some(ts) = video.timestamp {
                     meta.push_str(&format!(" · {}", age_label(ts)));
                 }
-                ui.label(
-                    RichText::new(meta)
-                        .size(9.5)
-                        .color(Color32::from_rgb(170, 170, 170)),
-                );
+                ui.label(RichText::new(meta).size(9.5).color(theme::p().text_dim));
             });
         });
     });
@@ -815,22 +806,10 @@ fn normalize_address_input(raw: &str) -> Option<String> {
 
 impl VeytuneApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        // Compact, low-contrast dark theme: dense spacing, small radii,
-        // thin scrollbars, one restrained red accent used sparingly.
-        let mut visuals = egui::Visuals::dark();
-        visuals.window_fill = Color32::from_rgb(23, 24, 29);
-        visuals.panel_fill = Color32::from_rgb(18, 19, 23);
-        visuals.extreme_bg_color = Color32::from_rgb(13, 14, 17);
-        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(27, 28, 34);
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(34, 36, 42);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(45, 47, 55);
-        visuals.widgets.active.bg_fill = Color32::from_rgb(56, 59, 69);
-        visuals.selection.bg_fill = Color32::from_rgb(172, 44, 54);
-        visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(3);
-        visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(3);
-        visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(3);
-        visuals.widgets.active.corner_radius = egui::CornerRadius::same(3);
-        cc.egui_ctx.set_visuals(visuals);
+        // Compact theme: dense spacing, small radii, thin scrollbars.
+        // Colours come from the saved theme (see `theme`).
+        let settings = storage::load_settings();
+        theme::apply(&cc.egui_ctx, &settings.theme);
         // Default font: Noto Sans (noto-fonts package) when present,
         // first in the proportional family; DejaVu remains as fallback
         // for icon glyphs (⌂ ▦ ♫ …) Noto may lack. Silently skipped
@@ -928,7 +907,7 @@ impl VeytuneApp {
             }
             cc.egui_ctx.set_fonts(fonts);
         }
-        cc.egui_ctx.style_mut(|style| {
+        cc.egui_ctx.all_styles_mut(|style| {
             style
                 .text_styles
                 .insert(egui::TextStyle::Body, egui::FontId::proportional(11.0));
@@ -940,7 +919,6 @@ impl VeytuneApp {
                 .insert(egui::TextStyle::Small, egui::FontId::proportional(9.0));
             style.spacing.item_spacing = Vec2::new(8.0, 6.0);
             style.spacing.button_padding = Vec2::new(9.0, 5.0);
-            style.visuals.window_stroke = Stroke::new(1.0_f32, Color32::from_rgb(46, 48, 56));
         });
 
         let x11_parent = {
@@ -957,7 +935,6 @@ impl VeytuneApp {
         let (dearrow_tx, dearrow_rx) = mpsc::channel();
         let (comments_tx, comments_rx) = mpsc::channel();
         let (ytjs_tx, ytjs_rx) = mpsc::channel();
-        let settings = storage::load_settings();
         let download_directory_edit = settings.download_directory.clone();
         let invidious_instance_edit = settings.invidious_instance.clone();
         let (download_sender, download_receiver) = mpsc::channel();
@@ -969,7 +946,7 @@ impl VeytuneApp {
             let result = version_probe.version().map_err(|error| error.to_string());
             let _ = version_tx.send(result);
         });
-        // Embedded-JS worker (experimental Setting, off by default):
+        // Embedded-JS worker (Setting, on by default):
         // owns the rustyscript runtime lazily on first job and falls
         // back to yt-dlp per job on any failure.
         workers.spawn(move || crate::ytjs::run_worker(ytjs_rx));
@@ -1151,7 +1128,7 @@ impl VeytuneApp {
         let search_cancel = Arc::new(AtomicBool::new(false));
         self.search_cancel = Some(search_cancel.clone());
         if self.settings.ytjs_enabled && invidious.is_none() {
-            // Experimental embedded-JS backend; the worker falls back
+            // Embedded-JS backend; the worker falls back
             // to yt-dlp itself on any failure.
             let _ = self.ytjs_sender.send(crate::ytjs::YtJsJob::Search {
                 generation,
@@ -1319,16 +1296,8 @@ impl VeytuneApp {
                     if self.library.subscribe(channel.clone()) {
                         added += 1;
                     }
-                    if let Some(profile) = self
-                        .library
-                        .profiles
-                        .iter_mut()
-                        .find(|p| p.id == self.settings.active_profile)
-                    {
-                        if !profile.channel_ids.contains(&channel.id) {
-                            profile.channel_ids.push(channel.id.clone());
-                        }
-                    }
+                    self.library
+                        .add_to_profiles(&channel.id, &self.settings.active_profile);
                 }
                 self.save_library_best_effort();
                 let msg = format!(
@@ -1349,16 +1318,8 @@ impl VeytuneApp {
             thumbnail: None,
         };
         if self.library.subscribe(channel) {
-            if let Some(profile) = self
-                .library
-                .profiles
-                .iter_mut()
-                .find(|p| p.id == self.settings.active_profile)
-            {
-                if !profile.channel_ids.contains(&channel_id) {
-                    profile.channel_ids.push(channel_id);
-                }
-            }
+            self.library
+                .add_to_profiles(&channel_id, &self.settings.active_profile);
             self.save_library_best_effort();
             self.status_message = "Subscribed".to_owned();
         }
@@ -1544,7 +1505,8 @@ impl VeytuneApp {
                 // 20 JPEG decodes on the UI thread causes visible jank.
                 let result = std::process::Command::new("curl")
                     .args([
-                        "-fsSL",
+                        // No -L: a redirect would leave the host allowlist.
+                        "-fsS",
                         "--proto",
                         "=https",
                         "--proto-redir",

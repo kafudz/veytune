@@ -46,6 +46,9 @@ pub struct Settings {
     /// UI scale (fonts & interface), applied via egui zoom. 1.0 =
     /// default; clamped to 0.7..=1.6 when applied.
     pub ui_scale: f32,
+    /// Colour theme id (see `theme::THEMES`).
+    #[serde(default = "default_theme")]
+    pub theme: String,
 }
 
 fn default_max_height() -> u32 {
@@ -68,6 +71,7 @@ impl Default for Settings {
             quality_override: "auto".to_owned(),
             performance: "balanced".to_owned(),
             ui_scale: 1.0,
+            theme: default_theme(),
         }
     }
 }
@@ -80,7 +84,21 @@ impl Default for Settings {
 /// to them (mpv IPC), or degrade to the public temp dir for
 /// inherently ephemeral files (screenshots).
 pub(crate) fn private_runtime_dir() -> Option<PathBuf> {
-    let dir = dirs::runtime_dir()?.join("veytune");
+    private_subdir(dirs::runtime_dir()?)
+}
+
+/// Private directory for short-lived files: the runtime dir, or the
+/// per-user cache dir where there is none. Never shared /tmp.
+pub(crate) fn private_scratch_dir() -> Option<PathBuf> {
+    private_runtime_dir().or_else(|| {
+        let cache = dirs::cache_dir()?;
+        fs::create_dir_all(&cache).ok()?;
+        private_subdir(cache)
+    })
+}
+
+fn private_subdir(base: PathBuf) -> Option<PathBuf> {
+    let dir = base.join("veytune");
     #[cfg(unix)]
     {
         use std::io::ErrorKind;
@@ -265,6 +283,17 @@ impl LibraryState {
         self.subscriptions.push(channel);
         self.schema_version = 2;
         true
+    }
+
+    /// Record a channel in the active profile and in "All Channels",
+    /// which is itself a profile with its own ID list after an import.
+    pub fn add_to_profiles(&mut self, channel_id: &str, active_id: &str) {
+        for profile in &mut self.profiles {
+            let wanted = profile.id == active_id || profile.id == "allChannels";
+            if wanted && !profile.channel_ids.iter().any(|id| id == channel_id) {
+                profile.channel_ids.push(channel_id.to_owned());
+            }
+        }
     }
 
     pub fn unsubscribe(&mut self, channel_id: &str) -> bool {
@@ -633,6 +662,10 @@ pub fn load_settings() -> Settings {
     }
 }
 
+fn default_theme() -> String {
+    "dark".to_owned()
+}
+
 pub fn save_settings(settings: &Settings) -> Result<()> {
     save_json_atomic(&settings_path(), settings)
 }
@@ -645,10 +678,25 @@ where
         return T::default();
     };
     serde_json::from_slice(&contents).unwrap_or_else(|error| {
-        eprintln!(
-            "veytune: corrupt {} ({error}); using empty state",
-            path.display()
-        );
+        // Keep a copy: the next save would otherwise replace the only
+        // copy of the user's data with the empty state.
+        let mut kept = path.with_extension("json.corrupt");
+        let mut n = 1;
+        while kept.exists() {
+            n += 1;
+            kept = path.with_extension(format!("json.corrupt-{n}"));
+        }
+        match fs::copy(path, &kept) {
+            Ok(_) => eprintln!(
+                "veytune: corrupt {} ({error}); using empty state, original saved as {}",
+                path.display(),
+                kept.display()
+            ),
+            Err(copy) => eprintln!(
+                "veytune: corrupt {} ({error}); using empty state (backup failed: {copy})",
+                path.display()
+            ),
+        }
         T::default()
     })
 }
@@ -706,6 +754,7 @@ mod tests {
         let settings: Settings = serde_json::from_slice(old.as_bytes()).unwrap();
         assert_eq!(settings.download_directory, "/tmp/dl");
         assert_eq!(settings.max_height, default_max_height());
+        assert_eq!(settings.theme, "dark");
         assert!(!settings.sponsorblock);
         assert_eq!(settings.active_profile, "allChannels");
         assert_eq!(settings.caption_lang, "");
@@ -739,5 +788,34 @@ mod tests {
         let stats = library.merge_import(data);
         assert_eq!((stats.channels, stats.profiles, stats.playlists), (0, 0, 0));
         assert_eq!(library.schema_version, 2);
+    }
+
+    #[test]
+    fn corrupt_state_is_preserved_before_defaults_are_used() {
+        let dir = std::env::temp_dir().join(format!("veytune-corrupt-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("library.json");
+        fs::write(&path, b"{not json").unwrap();
+        let loaded: LibraryState = load_json_or_default(&path);
+        assert!(loaded.subscriptions.is_empty());
+        save_json_atomic(&path, &loaded).unwrap();
+        let kept = fs::read(dir.join("library.json.corrupt")).unwrap();
+        assert_eq!(kept, b"{not json");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn new_subscriptions_join_all_channels_and_the_active_profile() {
+        let mut lib = LibraryState::default();
+        for id in ["allChannels", "music", "other"] {
+            lib.profiles.push(crate::model::Profile {
+                id: id.into(),
+                ..Default::default()
+            });
+        }
+        lib.add_to_profiles("UC1", "music");
+        lib.add_to_profiles("UC1", "music");
+        let ids: Vec<_> = lib.profiles.iter().map(|p| p.channel_ids.len()).collect();
+        assert_eq!(ids, [1, 1, 0]);
     }
 }

@@ -311,18 +311,14 @@ impl VeytuneApp {
                                         session.paused = v;
                                     }
                                 }
-                                "eof-reached" => {
-                                    // With --keep-open=yes mpv pauses at
-                                    // EOF and may not emit end-file (e.g.
-                                    // when a seek lands past the end), but
-                                    // eof-reached is reliable. Treat it
-                                    // as ended; the loop guard below keeps
-                                    // loop mode playing (mpv restarts and
-                                    // clears the flag).
-                                    if value.as_bool() == Some(true) {
-                                        ended = true;
-                                    }
-                                }
+                                // With --keep-open=yes mpv pauses at
+                                // EOF and may not emit end-file (e.g.
+                                // when a seek lands past the end), but
+                                // eof-reached is reliable. Treat it
+                                // as ended; the loop guard below keeps
+                                // loop mode playing (mpv restarts and
+                                // clears the flag).
+                                "eof-reached" if value.as_bool() == Some(true) => ended = true,
                                 _ => {}
                             }
                         }
@@ -485,6 +481,15 @@ impl VeytuneApp {
             }
         }
         if any_download_finished {
+            let doomed: Vec<u64> = self
+                .downloads
+                .iter()
+                .filter(|t| t.finished && t.delete_requested)
+                .map(|t| t.id)
+                .collect();
+            for id in doomed {
+                self.delete_download(id);
+            }
             self.refresh_library_files();
         }
     }
@@ -508,6 +513,9 @@ impl eframe::App for VeytuneApp {
             cancel.store(true, Ordering::Relaxed);
         }
         self.stop_player();
+        // The embedded-JS worker loops on its job channel; drop our sender
+        // so it returns instead of holding shutdown to the deadline.
+        drop(std::mem::replace(&mut self.ytjs_sender, mpsc::channel().0));
         self.workers.shutdown(std::time::Duration::from_secs(5));
     }
 
@@ -611,17 +619,17 @@ impl eframe::App for VeytuneApp {
             egui::TopBottomPanel::bottom("status")
                 .frame(
                     egui::Frame::default()
-                        .fill(Color32::from_rgb(18, 20, 23))
+                        .fill(theme::p().bar)
                         .inner_margin(egui::Margin::symmetric(14, 5)),
                 )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("●").color(Color32::from_rgb(235, 95, 95)));
+                        ui.label(RichText::new("●").color(theme::p().error));
                         if let Some(error) = &self.error_message {
                             ui.label(
                                 RichText::new(error.clone())
                                     .size(9.0)
-                                    .color(Color32::from_rgb(240, 120, 110)),
+                                    .color(theme::p().error),
                             );
                         }
                     });
@@ -629,7 +637,11 @@ impl eframe::App for VeytuneApp {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::default().inner_margin(egui::Margin::symmetric(16, 12)))
+            .frame(
+                egui::Frame::default()
+                    .fill(theme::p().panel)
+                    .inner_margin(egui::Margin::symmetric(16, 12)),
+            )
             .show(ctx, |ui| {
                 if self.current_tab == Tab::Watch {
                     // Watch manages its own panes (fixed player,
@@ -674,8 +686,8 @@ impl eframe::App for VeytuneApp {
                     .order(egui::Order::Foreground)
                     .show(ctx, |ui| {
                         egui::Frame::default()
-                            .fill(Color32::from_rgb(32, 33, 38))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(64, 66, 74)))
+                            .fill(theme::p().card)
+                            .stroke(Stroke::new(1.0_f32, theme::p().border))
                             .corner_radius(egui::CornerRadius::same(6))
                             .inner_margin(egui::Margin::symmetric(14, 8))
                             .show(ui, |ui| {

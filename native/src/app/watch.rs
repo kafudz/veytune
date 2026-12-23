@@ -231,11 +231,7 @@ impl VeytuneApp {
                     }
                 }
                 let painter = ui.painter().clone();
-                painter.rect_filled(
-                    rect,
-                    egui::CornerRadius::same(3),
-                    Color32::from_rgb(31, 31, 31),
-                );
+                painter.rect_filled(rect, egui::CornerRadius::same(3), theme::p().placeholder);
                 let player_texture = self
                     .thumbnails
                     .get(&format!("{}#dearrow", current.id))
@@ -248,12 +244,12 @@ impl VeytuneApp {
                         let galley = painter.layout_no_wrap(
                             "▶".to_owned(),
                             egui::FontId::proportional(48.0),
-                            Color32::from_gray(130),
+                            theme::p().text_muted,
                         );
                         painter.galley(
                             rect.center() - galley.size() / 2.0,
                             galley,
-                            Color32::from_gray(130),
+                            theme::p().text_muted,
                         );
                     }
                 }
@@ -288,20 +284,20 @@ impl VeytuneApp {
                         egui::Sense::click(),
                     );
                     let fill = if response.hovered() {
-                        Color32::from_rgb(62, 62, 62)
+                        theme::p().chip_hover
                     } else {
-                        Color32::from_rgb(39, 39, 39)
+                        theme::p().chip
                     };
                     painter.rect_filled(btn_rect, egui::CornerRadius::same(3), fill);
                     let galley = painter.layout_no_wrap(
                         "▶ Play".to_owned(),
                         egui::FontId::proportional(13.0),
-                        Color32::WHITE,
+                        theme::p().text,
                     );
                     painter.galley(
                         btn_rect.center() - galley.size() / 2.0,
                         galley,
-                        Color32::WHITE,
+                        theme::p().text,
                     );
                     if response.clicked() {
                         play = true;
@@ -343,13 +339,13 @@ impl VeytuneApp {
                     RichText::new(display_title.as_str())
                         .size(14.0)
                         .strong()
-                        .color(Color32::from_rgb(241, 241, 241)),
+                        .color(theme::p().text),
                 );
                 if using_dearrow_title {
                     ui.label(
                         RichText::new(format!("DeArrow title · original: {}", current.title))
                             .size(9.0)
-                            .color(Color32::from_gray(140)),
+                            .color(theme::p().text_muted),
                     );
                 }
                 ui.add_space(8.0);
@@ -388,26 +384,14 @@ impl VeytuneApp {
                             (Some(v), None) => format!("{} views", fmt_compact(v)),
                             _ => current.duration_label(),
                         };
-                        ui.label(
-                            RichText::new(sub_meta)
-                                .size(9.0)
-                                .color(Color32::from_rgb(170, 170, 170)),
-                        );
+                        ui.label(RichText::new(sub_meta).size(9.0).color(theme::p().text_dim));
                     });
                     ui.add_space(16.0);
                     if current.channel_id.is_some() {
                         let (label, bg, fg) = if subscribed {
-                            (
-                                "Subscribed ✓",
-                                Color32::from_rgb(39, 39, 39),
-                                Color32::from_rgb(241, 241, 241),
-                            )
+                            ("Subscribed ✓", theme::p().chip, theme::p().text)
                         } else {
-                            (
-                                "Subscribe",
-                                Color32::from_rgb(241, 241, 241),
-                                Color32::BLACK,
-                            )
+                            ("Subscribe", theme::p().text, theme::p().bar)
                         };
                         if ui
                             .add(
@@ -422,7 +406,7 @@ impl VeytuneApp {
                         let pill = |ui: &mut egui::Ui, label: &str| -> bool {
                             ui.add(
                                 egui::Button::new(RichText::new(label).size(10.0))
-                                    .fill(Color32::from_rgb(39, 39, 39))
+                                    .fill(theme::p().chip)
                                     .corner_radius(egui::CornerRadius::same(3)),
                             )
                             .clicked()
@@ -450,7 +434,7 @@ impl VeytuneApp {
                 // Chapters/captions card (views + URL text removed by request).
                 if !current.chapters.is_empty() || !current.caption_languages.is_empty() {
                     egui::Frame::default()
-                        .fill(Color32::from_rgb(39, 39, 39))
+                        .fill(theme::p().chip)
                         .corner_radius(egui::CornerRadius::same(3))
                         .inner_margin(egui::Margin::symmetric(12, 10))
                         .show(ui, |ui| {
@@ -466,7 +450,7 @@ impl VeytuneApp {
                                             ch.title
                                         ))
                                         .size(10.0)
-                                        .color(Color32::from_rgb(220, 220, 220)),
+                                        .color(theme::p().text),
                                     );
                                 }
                             }
@@ -476,19 +460,21 @@ impl VeytuneApp {
                                     ui.label(
                                         RichText::new("Captions:")
                                             .size(10.0)
-                                            .color(Color32::from_rgb(220, 220, 220)),
+                                            .color(theme::p().text),
                                     );
                                     for lang in &current.caption_languages {
                                         let selected = self.settings.caption_lang == *lang;
-                                        let btn = egui::Button::new(
-                                            RichText::new(lang.as_str()).size(9.0),
-                                        )
-                                        .fill(if selected {
-                                            Color32::from_rgb(241, 241, 241)
-                                        } else {
-                                            Color32::from_rgb(56, 56, 56)
-                                        })
-                                        .corner_radius(egui::CornerRadius::same(3));
+                                        let mut text = RichText::new(lang.as_str()).size(9.0);
+                                        if selected {
+                                            text = text.color(theme::p().bar);
+                                        }
+                                        let btn = egui::Button::new(text)
+                                            .fill(if selected {
+                                                theme::p().text
+                                            } else {
+                                                theme::p().chip_hover
+                                            })
+                                            .corner_radius(egui::CornerRadius::same(3));
                                         if ui.add(btn).clicked() {
                                             caption_pick = Some(lang.clone());
                                         }
@@ -502,7 +488,7 @@ impl VeytuneApp {
                                 ui.label(
                                     RichText::new("Applies on next Play (mpv --sub-lang).")
                                         .size(9.0)
-                                        .color(Color32::from_rgb(160, 160, 160)),
+                                        .color(theme::p().text_dim),
                                 );
                             }
                         });
@@ -522,7 +508,7 @@ impl VeytuneApp {
                         ui.label(
                             RichText::new(format!("({})", self.comments.len()))
                                 .size(9.0)
-                                .color(Color32::from_gray(160)),
+                                .color(theme::p().text_dim),
                         );
                         if ui.small_button("↻ Reload").clicked() {
                             load_comments_clicked = true;
@@ -596,22 +582,14 @@ impl VeytuneApp {
                             } else {
                                 video.uploader.as_str()
                             };
-                            ui.label(
-                                RichText::new(channel)
-                                    .size(9.0)
-                                    .color(Color32::from_rgb(170, 170, 170)),
-                            );
+                            ui.label(RichText::new(channel).size(9.0).color(theme::p().text_dim));
                             let meta = match (video.view_count, video.timestamp) {
                                 (Some(v), Some(ts)) => {
                                     format!("{} · {}", fmt_compact(v), age_label(ts))
                                 }
                                 _ => video.duration_label(),
                             };
-                            ui.label(
-                                RichText::new(meta)
-                                    .size(9.0)
-                                    .color(Color32::from_rgb(170, 170, 170)),
-                            );
+                            ui.label(RichText::new(meta).size(9.0).color(theme::p().text_dim));
                         });
                     });
                     ui.add_space(10.0);
@@ -620,7 +598,7 @@ impl VeytuneApp {
                     ui.label(
                         RichText::new("Nothing queued — play a video from Home or Subscriptions.")
                             .size(10.0)
-                            .color(Color32::from_gray(160)),
+                            .color(theme::p().text_dim),
                     );
                 }
             });
@@ -634,8 +612,8 @@ impl VeytuneApp {
             ui.vertical(|ui| {
                 ui.set_width(width);
                 egui::Frame::default()
-                    .fill(Color32::from_rgb(24, 25, 30))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 44, 52)))
+                    .fill(theme::p().card)
+                    .stroke(Stroke::new(1.0_f32, theme::p().border))
                     .corner_radius(egui::CornerRadius::same(6))
                     .inner_margin(egui::Margin::same(14))
                     .show(ui, |ui| {
@@ -763,7 +741,7 @@ impl VeytuneApp {
                             // Opaque (not alpha-blended): translucent
                             // text ghosting through while it scrolls
                             // beneath read as flicker/shaking.
-                            .fill(Color32::from_rgb(20, 20, 23))
+                            .fill(theme::p().card)
                             .inner_margin(egui::Margin::symmetric(8, 4))
                             .show(ui, |ui| {
                                 ui.set_width((strip.width() - 16.0).max(0.0));

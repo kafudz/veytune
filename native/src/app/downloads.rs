@@ -35,6 +35,7 @@ impl VeytuneApp {
             finished: false,
             failed: false,
             cancel: cancel.clone(),
+            delete_requested: false,
         });
         self.current_tab = Tab::Downloads;
         self.status_message = format!("Downloading {}", video.title);
@@ -69,7 +70,7 @@ impl VeytuneApp {
     /// Delete one download: cancel it if running, remove its files
     /// (matching `[video_id]` in the download directory, yt-dlp's
     /// `%(title)s [%(id)s].%(ext)s` template), and drop the entry.
-    fn delete_download(&mut self, task_id: u64) {
+    pub(super) fn delete_download(&mut self, task_id: u64) {
         let Some((video_id, finished, cancel)) = self
             .downloads
             .iter()
@@ -79,7 +80,14 @@ impl VeytuneApp {
             return;
         };
         if !finished {
+            // yt-dlp may still be writing: stop it first, delete when the
+            // worker confirms (see `receive_background_events`).
             cancel.store(true, Ordering::Relaxed);
+            if let Some(task) = self.downloads.iter_mut().find(|t| t.id == task_id) {
+                task.delete_requested = true;
+                task.status = "Deleting…".to_owned();
+            }
+            return;
         }
         let dir = PathBuf::from(self.settings.download_directory.trim());
         let mut removed = 0;
@@ -116,7 +124,7 @@ impl VeytuneApp {
         ui.label(
             RichText::new(self.settings.download_directory.clone())
                 .size(9.0)
-                .color(Color32::from_gray(145)),
+                .color(theme::p().text_dim),
         );
         ui.add_space(14.0);
         let mut cancel_id: Option<u64> = None;
@@ -133,9 +141,9 @@ impl VeytuneApp {
                             "Delete finished downloads…"
                         })
                         .color(if confirming {
-                            Color32::from_rgb(255, 120, 110)
+                            theme::p().error
                         } else {
-                            Color32::from_rgb(241, 241, 241)
+                            theme::p().text
                         }),
                     )
                     .small(),
@@ -153,7 +161,7 @@ impl VeytuneApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for task in &self.downloads {
                 egui::Frame::group(ui.style())
-                    .fill(Color32::from_rgb(25, 26, 31))
+                    .fill(theme::p().card)
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -174,9 +182,9 @@ impl VeytuneApp {
                                         })
                                         .color(
                                             if confirming {
-                                                Color32::from_rgb(255, 120, 110)
+                                                theme::p().error
                                             } else {
-                                                Color32::from_rgb(241, 241, 241)
+                                                theme::p().text
                                             },
                                         ),
                                     )
@@ -193,11 +201,11 @@ impl VeytuneApp {
                         });
                         ui.add(egui::ProgressBar::new(task.progress / 100.0).show_percentage());
                         let color = if task.failed {
-                            Color32::from_rgb(235, 90, 90)
+                            theme::p().error
                         } else if task.finished {
-                            Color32::from_rgb(100, 190, 135)
+                            theme::p().success
                         } else {
-                            Color32::from_gray(155)
+                            theme::p().text_dim
                         };
                         ui.label(RichText::new(task.status.clone()).size(9.0).color(color));
                     });
@@ -206,7 +214,7 @@ impl VeytuneApp {
             if self.downloads.is_empty() {
                 ui.label(
                     RichText::new("No downloads yet. Start one from Search.")
-                        .color(Color32::from_gray(135)),
+                        .color(theme::p().text_muted),
                 );
             }
         });

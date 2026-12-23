@@ -8,7 +8,6 @@ pkgbase = veytune
 	license = AGPL-3.0-or-later
 	makedepends = cargo
 	makedepends = git
-	makedepends = rust
 	depends = curl
 	depends = ffmpeg
 	depends = libglvnd

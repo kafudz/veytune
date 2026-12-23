@@ -353,7 +353,7 @@ impl VeytuneApp {
                 ui.label(
                     RichText::new("No video playing — select a video")
                         .size(9.0)
-                        .color(Color32::from_gray(140)),
+                        .color(theme::p().text_muted),
                 );
             });
             return PlayerActions::default();
@@ -387,7 +387,7 @@ impl VeytuneApp {
                     .add_sized(
                         [34.0, 28.0],
                         egui::Button::new(RichText::new("▣").size(11.0)).fill(if pip_active {
-                            Color32::from_rgb(172, 44, 54)
+                            theme::p().accent
                         } else {
                             Color32::TRANSPARENT
                         }),
@@ -427,9 +427,9 @@ impl VeytuneApp {
             }
             let loop_btn = egui::Button::new(RichText::new("↻").size(11.0))
                 .fill(if session.loop_on {
-                    Color32::from_rgb(172, 44, 54)
+                    theme::p().accent
                 } else {
-                    Color32::from_rgb(39, 39, 39)
+                    theme::p().chip
                 })
                 .small();
             if ui.add_sized([34.0, 24.0], loop_btn).clicked() {
@@ -446,7 +446,7 @@ impl VeytuneApp {
                 .add_sized(
                     [34.0, 24.0],
                     egui::Button::new("📷").small().fill(if screenshot_open {
-                        Color32::from_rgb(172, 44, 54)
+                        theme::p().accent
                     } else {
                         Color32::TRANSPARENT
                     }),
@@ -459,7 +459,7 @@ impl VeytuneApp {
                 .add_sized(
                     [34.0, 24.0],
                     egui::Button::new(RichText::new("⚡").size(11.0)).fill(if perf_open {
-                        Color32::from_rgb(172, 44, 54)
+                        theme::p().accent
                     } else {
                         Color32::TRANSPARENT
                     }),
@@ -469,13 +469,13 @@ impl VeytuneApp {
                 perf_toggle = true;
             }
             if let Some(res) = Self::resolution_label(session) {
-                ui.label(RichText::new(res).size(9.0).color(Color32::from_gray(170)));
+                ui.label(RichText::new(res).size(9.0).color(theme::p().text_dim));
             }
             if ui
                 .add_sized(
                     [34.0, 24.0],
                     egui::Button::new(RichText::new(quality_label).size(9.0).strong())
-                        .fill(Color32::from_rgb(172, 44, 54)),
+                        .fill(theme::p().accent),
                 )
                 .clicked()
             {
@@ -513,7 +513,7 @@ impl VeytuneApp {
                 ui.label(
                     RichText::new("Screenshot:")
                         .size(9.0)
-                        .color(Color32::from_gray(170)),
+                        .color(theme::p().text_dim),
                 );
                 for (w, label) in [
                     (0u32, "Original"),
@@ -530,7 +530,7 @@ impl VeytuneApp {
                 ui.label(
                     RichText::new("px wide → ~/Pictures")
                         .size(9.0)
-                        .color(Color32::from_gray(140)),
+                        .color(theme::p().text_muted),
                 );
             });
         }
@@ -539,13 +539,13 @@ impl VeytuneApp {
                 ui.label(
                     RichText::new("PiP size:")
                         .size(9.0)
-                        .color(Color32::from_gray(170)),
+                        .color(theme::p().text_dim),
                 );
                 for w in [240u32, 320, 480, 640] {
                     let btn = egui::Button::new(format!("{w}"))
                         .small()
                         .fill(if w == pip_width {
-                            Color32::from_rgb(172, 44, 54)
+                            theme::p().accent
                         } else {
                             Color32::TRANSPARENT
                         });
@@ -556,7 +556,7 @@ impl VeytuneApp {
                 ui.label(
                     RichText::new("(or drag the PiP window / its bottom-right corner)")
                         .size(9.0)
-                        .color(Color32::from_gray(140)),
+                        .color(theme::p().text_muted),
                 );
             });
         }
@@ -609,7 +609,7 @@ impl VeytuneApp {
                 .add_sized(
                     [28.0, 22.0],
                     egui::Button::new(RichText::new("▣").size(11.0)).fill(if pip_active {
-                        Color32::from_rgb(172, 44, 54)
+                        theme::p().accent
                     } else {
                         Color32::TRANSPARENT
                     }),
@@ -649,7 +649,7 @@ impl VeytuneApp {
                     crate::player::format_time(session.duration)
                 ))
                 .size(9.0)
-                .color(Color32::from_gray(200)),
+                .color(theme::p().text_dim),
             );
             if ui
                 .add_sized(
@@ -668,14 +668,14 @@ impl VeytuneApp {
                 session.handle.set_speed(next);
             }
             if let Some(res) = Self::resolution_label(session) {
-                ui.label(RichText::new(res).size(9.0).color(Color32::from_gray(170)));
+                ui.label(RichText::new(res).size(9.0).color(theme::p().text_dim));
             }
             if ui
                 .add_sized(
                     [36.0, 22.0],
                     egui::Button::new(RichText::new(quality_label).size(9.0).strong())
                         .small()
-                        .fill(Color32::from_rgb(172, 44, 54)),
+                        .fill(theme::p().accent),
                 )
                 .clicked()
             {
@@ -732,12 +732,13 @@ impl VeytuneApp {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        // Private runtime dir when available (0700: no other local
-        // user can guess/squat the path); public temp dir only as a
-        // last resort on platforms without a runtime dir.
-        let tmp = storage::private_runtime_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join(format!("veytune-shot-{}-{stamp}.png", std::process::id()));
+        // Private 0700 directory: no other local user can guess or squat
+        // the path mpv writes to.
+        let Some(scratch) = storage::private_scratch_dir() else {
+            self.error_message = Some("Screenshot failed: no private directory".to_owned());
+            return;
+        };
+        let tmp = scratch.join(format!("veytune-shot-{}-{stamp}.png", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
         session.handle.screenshot_to_file(&tmp.to_string_lossy());
         let (tx, rx) = mpsc::channel();
@@ -764,6 +765,7 @@ impl VeytuneApp {
                 }
             }
             let Some(img) = decoded else {
+                let _ = std::fs::remove_file(&tmp);
                 send(Err("mpv wrote no screenshot".to_owned()));
                 return;
             };
@@ -915,8 +917,8 @@ impl VeytuneApp {
     /// PiP-browsing bar are the same simple flat bar.
     pub(super) fn player_bar_frame() -> egui::Frame {
         egui::Frame::default()
-            .fill(Color32::from_rgb(24, 25, 30))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 44, 52)))
+            .fill(theme::p().card)
+            .stroke(Stroke::new(1.0_f32, theme::p().border))
             .inner_margin(egui::Margin::symmetric(12, 4))
     }
 

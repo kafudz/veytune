@@ -387,16 +387,26 @@ fn unescape_html(text: &str) -> String {
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
         .replace("&#39;", "'");
-    // Decimal numeric character references (&#NN;).
-    while let Some(start) = out.find("&#") {
-        let Some(end_offset) = out[start + 2..].find(';') else {
-            break;
-        };
-        let digits = &out[start + 2..start + 2 + end_offset];
-        let Some(ch) = digits.parse::<u32>().ok().and_then(char::from_u32) else {
-            break;
-        };
-        out.replace_range(start..start + 2 + end_offset + 1, &ch.to_string());
+    // Numeric character references (&#NN; / &#xHH;). Invalid ones are
+    // left as text and do not stop later ones from decoding.
+    let mut from = 0;
+    while let Some(start) = out[from..].find("&#").map(|i| from + i) {
+        let body = &out[start + 2..];
+        let decoded = body.find(';').and_then(|end| {
+            let digits = &body[..end];
+            let code = match digits.strip_prefix(['x', 'X']) {
+                Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                None => digits.parse().ok(),
+            };
+            Some((char::from_u32(code?)?, end))
+        });
+        match decoded {
+            Some((ch, end)) => {
+                out.replace_range(start..start + 2 + end + 1, &ch.to_string());
+                from = start + ch.len_utf8();
+            }
+            None => from = start + 2,
+        }
     }
     out.replace("&amp;", "&")
 }
@@ -1324,5 +1334,13 @@ mod tests {
         assert_eq!(data.report.missing_files.len(), 6);
         assert_eq!(data.report.subscription_count, 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn numeric_entities_decode_past_bad_references() {
+        assert_eq!(
+            unescape_html("&#zz; &#x27;a&#39; &#66; &amp;lt;"),
+            "&#zz; 'a' B &lt;"
+        );
     }
 }

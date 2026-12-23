@@ -345,8 +345,9 @@ fn write_bundle(dir: &std::path::Path) -> Result<(), String> {
         }
     }
     let bundle_path = dir.join("youtubei.bundle.js");
-    let stale = std::fs::metadata(&bundle_path)
-        .map(|m| m.len() != BUNDLE.len() as u64)
+    // Compare bytes, not just length: what gets executed is the file.
+    let stale = std::fs::read(&bundle_path)
+        .map(|bytes| bytes != BUNDLE.as_bytes())
         .unwrap_or(true);
     if stale {
         std::fs::write(&bundle_path, BUNDLE)
@@ -508,6 +509,11 @@ pub fn run_worker(rx: Receiver<YtJsJob>) {
                 ytdlp,
                 reply,
             } => {
+                // Superseded while queued: the UI discards it by generation.
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = reply.send((generation, Err("cancelled".to_owned())));
+                    continue;
+                }
                 let result = (|| -> Result<Vec<Video>, String> {
                     let session = ensure_session(&mut session)?;
                     search_with_session(session, &query, url.as_deref())
@@ -623,6 +629,14 @@ pub fn run_worker(rx: Receiver<YtJsJob>) {
 mod tests {
     #[cfg(feature = "embedded-js")]
     use super::*;
+
+    #[cfg(feature = "embedded-js")]
+    #[test]
+    fn sandbox_denies_hosts_outside_the_allowlist() {
+        let permissions = YtJsPermissions(AllowlistWebPermissions::new());
+        let url = rustyscript::deno_core::url::Url::parse("https://evil.example/x").unwrap();
+        assert!(permissions.check_url(&url, "fetch").is_err());
+    }
 
     #[cfg(feature = "embedded-js")]
     #[test]

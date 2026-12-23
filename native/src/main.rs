@@ -5,6 +5,7 @@ mod invidious;
 mod model;
 mod player;
 mod storage;
+mod theme;
 mod ytdlp;
 mod ytjs;
 
