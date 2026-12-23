@@ -20,6 +20,9 @@ pub struct Video {
     /// Unix timestamp (`timestamp` field of yt-dlp dump).
     #[serde(default)]
     pub timestamp: Option<i64>,
+    /// Listed on the channel's Shorts tab, which carries no upload dates.
+    #[serde(default)]
+    pub is_short: bool,
     /// Chapters from a full yt-dlp dump (empty for flat search results).
     #[serde(default)]
     pub chapters: Vec<Chapter>,

@@ -216,6 +216,7 @@ impl VeytuneApp {
             CategoryKind::Music,
             CategoryKind::Gaming,
             CategoryKind::Movies,
+            CategoryKind::Trending,
         ] {
             let polled = {
                 let feed = self.feed_mut(kind);
@@ -404,20 +405,25 @@ impl VeytuneApp {
                 self.feed_done += 1;
                 match result {
                     Ok(videos) => {
-                        // Flat yt-dlp channel entries have no timestamp:
-                        // stamp them with fetch time (they are the channel's
-                        // newest videos, returned newest-first) so they sort
-                        // to the top of the feed instead of the bottom.
                         let now_ms = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .map(|d| d.as_millis() as i64)
                             .unwrap_or(0);
                         let mut feed_videos: Vec<crate::model::FeedVideo> =
                             videos.iter().map(crate::model::FeedVideo::from).collect();
+                        let short_ids: Vec<&str> = videos
+                            .iter()
+                            .filter(|v| v.is_short)
+                            .map(|v| v.id.as_str())
+                            .collect();
+                        let cached = self.library.feed_cache.get(&channel_id);
+                        crate::storage::date_undated(
+                            cached.map_or(&[], Vec::as_slice),
+                            &mut feed_videos,
+                            &short_ids,
+                            now_ms,
+                        );
                         for video in &mut feed_videos {
-                            if video.published.is_none() {
-                                video.published = Some(now_ms);
-                            }
                             if video.author.is_empty() {
                                 if let Some(channel) = self
                                     .library
@@ -436,6 +442,13 @@ impl VeytuneApp {
                     }
                     Err(error) => {
                         self.feed_failed += 1;
+                        let name = self
+                            .library
+                            .subscriptions
+                            .iter()
+                            .find(|c| c.id == channel_id)
+                            .map_or_else(|| channel_id.clone(), |c| c.name.clone());
+                        self.feed_failed_names.push(name);
                         eprintln!("veytune: feed fetch for {channel_id} failed: {error}");
                     }
                 }
@@ -458,6 +471,10 @@ impl VeytuneApp {
                     "Feed refresh finished: {}/{} channels processed",
                     self.feed_done, self.feed_total
                 );
+                if !self.feed_failed_names.is_empty() {
+                    let names = self.feed_failed_names.join(", ");
+                    self.feed_status.push_str(&format!(". Failed: {names}"));
+                }
                 self.status_message = self.feed_status.clone();
             }
         }
@@ -663,6 +680,7 @@ impl eframe::App for VeytuneApp {
                         Tab::Music => self.draw_category(ui, CategoryKind::Music),
                         Tab::Gaming => self.draw_category(ui, CategoryKind::Gaming),
                         Tab::Movies => self.draw_category(ui, CategoryKind::Movies),
+                        Tab::Trending => self.draw_category(ui, CategoryKind::Trending),
                         Tab::Feed => self.draw_feed(ui),
                         Tab::Playlists => self.draw_playlists(ui),
                         Tab::History => self.draw_history(ui),
@@ -748,6 +766,7 @@ impl eframe::App for VeytuneApp {
             || self.music_feed.loading
             || self.gaming_feed.loading
             || self.movies_feed.loading
+            || self.trending_feed.loading
             || self.player.is_some()
             || self.import_receiver.is_some()
             || self.screenshot_receiver.is_some()

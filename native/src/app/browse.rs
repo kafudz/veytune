@@ -192,6 +192,7 @@ impl VeytuneApp {
                     self.sidebar_item(ui, collapsed, Tab::Music, "♫", "Music");
                     self.sidebar_item(ui, collapsed, Tab::Gaming, "🎮", "Gaming");
                     self.sidebar_item(ui, collapsed, Tab::Movies, "🎬", "Movies");
+                    self.sidebar_item(ui, collapsed, Tab::Trending, "🔥", "Trending");
                     self.sidebar_item(ui, collapsed, Tab::Feed, "▦", "Subscriptions");
                     self.sidebar_item(ui, collapsed, Tab::Playlists, "≣", "Playlists");
                     self.sidebar_item(ui, collapsed, Tab::History, "◷", "History");
@@ -441,6 +442,7 @@ impl VeytuneApp {
             CategoryKind::Music => &mut self.music_feed,
             CategoryKind::Gaming => &mut self.gaming_feed,
             CategoryKind::Movies => &mut self.movies_feed,
+            CategoryKind::Trending => &mut self.trending_feed,
         }
     }
 
@@ -461,11 +463,14 @@ impl VeytuneApp {
                     CategoryKind::Music => crate::invidious::music(instance, 24),
                     CategoryKind::Gaming => crate::invidious::gaming(instance, 24),
                     CategoryKind::Movies => crate::invidious::movies(instance, 24),
+                    // Invidious has nothing to offer here any more.
+                    CategoryKind::Trending => ytdlp.trending(24),
                 },
                 None => match kind {
                     CategoryKind::Music => ytdlp.music(24),
                     CategoryKind::Gaming => ytdlp.gaming(24),
                     CategoryKind::Movies => ytdlp.movies(24),
+                    CategoryKind::Trending => ytdlp.trending(24),
                 },
             }
             .map_err(|e| e.to_string());

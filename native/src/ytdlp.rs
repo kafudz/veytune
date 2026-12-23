@@ -146,6 +146,7 @@ fn entries_to_videos(entries: Vec<Option<VideoDump>>) -> Vec<Video> {
                 channel_id: entry.channel_id,
                 view_count: entry.view_count,
                 timestamp: entry.timestamp,
+                is_short: false,
                 chapters: entry
                     .chapters
                     .unwrap_or_default()
@@ -454,6 +455,74 @@ impl YtDlp {
         )
     }
 
+    /// "Trending" feed: YouTube removed its Trending page, so this merges the
+    /// most-viewed videos uploaded this week for a few broad topics.
+    pub fn trending(&self, limit: usize) -> Result<Vec<Video>> {
+        // `sp` = sort by view count, uploaded this week, videos only.
+        let urls = ["music", "gaming", "news", "trailer"].map(|topic| {
+            format!("https://www.youtube.com/results?search_query={topic}&sp=CAMSBAgDEAE%253D")
+        });
+        let per = (limit / urls.len()).max(1);
+        let mut merged: Vec<Video> = Vec::new();
+        let mut last_err = None;
+        for url in &urls {
+            match self.flat_list(url, per) {
+                Ok(videos) => {
+                    for video in videos {
+                        if !merged.iter().any(|v| v.id == video.id) {
+                            merged.push(video);
+                        }
+                    }
+                }
+                Err(error) => last_err = Some(error),
+            }
+        }
+        match last_err {
+            Some(error) if merged.is_empty() => Err(error),
+            _ => Ok(merged),
+        }
+    }
+
+    /// What a subscription refresh reads: the newest uploads, plus streams and
+    /// Shorts, which YouTube lists on separate tabs.
+    pub fn channel_uploads(&self, channel_id: &str) -> Result<Vec<Video>> {
+        if !is_valid_channel_id(channel_id) {
+            bail!("Invalid channel ID");
+        }
+        let base = format!("https://www.youtube.com/channel/{channel_id}");
+        let tab = |name: &str, limit: usize| {
+            match self.flat_list(&format!("{base}/{name}"), limit) {
+                // A channel without that tab is empty, not a failure.
+                Err(error) if error.to_string().contains("does not have a") => Ok(Vec::new()),
+                other => other,
+            }
+        };
+        // One retry: transient failures were silently dropping channels.
+        let mut videos = tab("videos", 15).or_else(|_| tab("videos", 15))?;
+        match tab("streams", 5) {
+            Ok(streams) => {
+                for stream in streams {
+                    if !videos.iter().any(|v| v.id == stream.id) {
+                        videos.push(stream);
+                    }
+                }
+            }
+            Err(error) => eprintln!("veytune: streams of {channel_id}: {error}"),
+        }
+        match tab("shorts", 5) {
+            Ok(shorts) => {
+                for mut short in shorts {
+                    if !videos.iter().any(|v| v.id == short.id) {
+                        short.is_short = true;
+                        videos.push(short);
+                    }
+                }
+            }
+            Err(error) => eprintln!("veytune: shorts of {channel_id}: {error}"),
+        }
+        Ok(videos)
+    }
+
     /// Latest videos from a channel page, via one flat yt-dlp invocation
     /// per channel. Feed refresh calls this sequentially per subscription
     /// and persists results to the cache, so the cost is paid once per
@@ -464,6 +533,11 @@ impl YtDlp {
         }
         let limit = limit.clamp(1, 30);
         let url = format!("https://www.youtube.com/channel/{channel_id}/videos");
+        self.flat_list(&url, limit)
+    }
+
+    /// Flat listing of a YouTube list page, with approximate upload dates.
+    fn flat_list(&self, url: &str, limit: usize) -> Result<Vec<Video>> {
         let mut args: Vec<String> = [
             "--ignore-config",
             "--dump-single-json",
@@ -474,19 +548,21 @@ impl YtDlp {
             "--no-colors",
             "--no-call-home",
             "--ignore-errors",
+            "--extractor-args",
+            "youtubetab:approximate_date",
             "--playlist-end",
         ]
         .iter()
         .map(|s| s.to_string())
         .collect();
         args.push(limit.to_string());
-        args.push(url);
+        args.push(url.to_owned());
 
         let output = self.run_capture(&args, CAPTURE_TIMEOUT)?;
         if !output.status_success {
             let stderr = String::from_utf8_lossy(&output.stderr);
             bail!(
-                "Channel fetch failed: {}",
+                "Listing failed: {}",
                 last_line(&stderr).unwrap_or("unknown yt-dlp error")
             );
         }
@@ -494,7 +570,7 @@ impl YtDlp {
             return Ok(Vec::new());
         }
         let dump: SearchDump = serde_json::from_slice(&output.stdout)
-            .context("yt-dlp returned invalid JSON for the channel videos")?;
+            .context("yt-dlp returned invalid JSON for the list")?;
         Ok(entries_to_videos(dump.entries))
     }
 

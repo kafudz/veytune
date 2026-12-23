@@ -418,6 +418,7 @@ fn video_from_json(v: &JsonValue) -> Option<Video> {
             .to_owned()
     };
     Some(Video {
+        is_short: false,
         id: id.to_owned(),
         title: text("title"),
         url: String::new(),

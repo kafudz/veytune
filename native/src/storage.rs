@@ -187,6 +187,37 @@ fn existing_library_path() -> PathBuf {
 /// subscriptions + history; v2 adds profiles, playlists, search history
 /// and the subscription feed cache. Missing fields in an older file load
 /// as empty via `#[serde(default)]`.
+/// Give first-seen feed entries that came without a date one to sort by.
+///
+/// Upcoming streams count as new. Shorts never carry a date and are listed
+/// newest first, so only those ahead of an already cached Short count as new;
+/// the rest (including a channel's first fetch) are filed with the oldest
+/// dated upload, so they do not bury recent videos.
+pub fn date_undated(
+    cached: &[FeedVideo],
+    fetched: &mut [FeedVideo],
+    short_ids: &[&str],
+    now_ms: i64,
+) {
+    let is_cached = |id: &str| cached.iter().any(|v| v.video_id == id);
+    let newer_shorts = short_ids.iter().position(|id| is_cached(id)).unwrap_or(0);
+    let oldest = fetched
+        .iter()
+        .filter_map(|v| v.published)
+        .min()
+        .unwrap_or(now_ms);
+    for video in fetched {
+        if video.published.is_some() || is_cached(&video.video_id) {
+            continue;
+        }
+        let short = short_ids.iter().position(|id| *id == video.video_id);
+        video.published = Some(match short {
+            Some(position) if position >= newer_shorts => oldest,
+            _ => now_ms,
+        });
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LibraryState {
@@ -404,9 +435,9 @@ impl LibraryState {
         let mut added = 0;
         for video in videos {
             if let Some(existing) = entry.iter_mut().find(|v| v.video_id == video.video_id) {
-                // Backfill a missing timestamp from the fresher copy so
-                // previously fetched undated entries sort correctly.
-                if existing.published.is_none() {
+                // Take the fresher date: older versions stored the fetch
+                // time here, which left the feed in the wrong order.
+                if video.published.is_some() {
                     existing.published = video.published;
                 }
                 continue;
@@ -533,6 +564,24 @@ mod library_tests {
         assert_eq!(lib.merge_feed("UC1", vec![undated]), 1);
         assert_eq!(lib.merge_feed("UC1", vec![v("d", 400)]), 0);
         assert_eq!(lib.feed_cache["UC1"][0].video_id, "d");
+    }
+
+    #[test]
+    fn undated_shorts_do_not_bury_recent_videos() {
+        let v = |id: &str, published: Option<i64>| FeedVideo {
+            video_id: id.into(),
+            published,
+            ..Default::default()
+        };
+        let dates = |list: &[FeedVideo]| list.iter().map(|v| v.published).collect::<Vec<_>>();
+        // First fetch: Shorts are filed with the oldest dated upload.
+        let mut first = [v("a", Some(500)), v("b", Some(200)), v("s1", None)];
+        date_undated(&[], &mut first, &["s1"], 900);
+        assert_eq!(dates(&first), [Some(500), Some(200), Some(200)]);
+        // Later: a Short listed ahead of a cached one is new.
+        let mut next = [v("a", Some(500)), v("s2", None), v("s1", None)];
+        date_undated(&first, &mut next, &["s2", "s1"], 900);
+        assert_eq!(dates(&next), [Some(500), Some(900), None]);
     }
 
     #[test]

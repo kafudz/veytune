@@ -53,7 +53,7 @@ Veytune is a staged rewrite and is **not yet at feature parity** with upstream F
 | Local subscriptions/playlists/history search | ✅ imported, created and recorded locally |
 | Profiles | ✅ imported, switchable |
 | Export/import subscriptions | ✅ OPML / YouTube JSON / CSV / NewPipe JSON / Veytune DB (plus legacy NeDB import) |
-| Trending / most-popular pages | ◐ via Invidious `/trending` when an instance is configured (YouTube removed `/feed/trending`; yt-dlp attempt retained) |
+| Trending / most-popular pages | ◐ most-viewed uploads this week (YouTube removed its Trending page) |
 | Video chapters | ✅ parsed/displayed for URL-resolved videos |
 | SponsorBlock | ✅ opt-in marking (downloads + mpv) |
 | DeArrow | ✅ opt-in titles/thumbnails |

@@ -33,6 +33,7 @@ pub(crate) enum Tab {
     Music,
     Gaming,
     Movies,
+    Trending,
     Feed,
     Playlists,
     History,
@@ -54,6 +55,7 @@ impl Tab {
             "music" => Tab::Music,
             "gaming" => Tab::Gaming,
             "movies" => Tab::Movies,
+            "trending" => Tab::Trending,
             "feed" | "subscriptions" => Tab::Feed,
             "playlists" => Tab::Playlists,
             "history" => Tab::History,
@@ -74,6 +76,7 @@ impl Tab {
             Tab::Music => "music",
             Tab::Gaming => "gaming",
             Tab::Movies => "movies",
+            Tab::Trending => "trending",
             Tab::Feed => "subscriptions",
             Tab::Playlists => "playlists",
             Tab::History => "history",
@@ -599,6 +602,7 @@ enum CategoryKind {
     Music,
     Gaming,
     Movies,
+    Trending,
 }
 
 impl CategoryKind {
@@ -607,6 +611,7 @@ impl CategoryKind {
             CategoryKind::Music => "YouTube Music",
             CategoryKind::Gaming => "YouTube Gaming",
             CategoryKind::Movies => "YouTube Movies",
+            CategoryKind::Trending => "Trending: most viewed this week",
         }
     }
     fn label(self) -> &'static str {
@@ -614,6 +619,7 @@ impl CategoryKind {
             CategoryKind::Music => "music",
             CategoryKind::Gaming => "gaming",
             CategoryKind::Movies => "movies",
+            CategoryKind::Trending => "trending",
         }
     }
 }
@@ -660,6 +666,7 @@ pub struct VeytuneApp {
     feed_total: usize,
     feed_added: usize,
     feed_failed: usize,
+    feed_failed_names: Vec<String>,
     /// Last submitted search text + whether it was a URL (history rules).
     search_text: String,
     search_was_url: bool,
@@ -734,6 +741,7 @@ pub struct VeytuneApp {
     music_feed: CategoryFeed,
     gaming_feed: CategoryFeed,
     movies_feed: CategoryFeed,
+    trending_feed: CategoryFeed,
     history_confirm_clear: bool,
     quality_open: bool,
     perf_open: bool,
@@ -1036,6 +1044,7 @@ impl VeytuneApp {
             feed_total: 0,
             feed_added: 0,
             feed_failed: 0,
+            feed_failed_names: Vec::new(),
             search_text: String::new(),
             search_was_url: false,
             player: None,
@@ -1085,6 +1094,7 @@ impl VeytuneApp {
             music_feed: CategoryFeed::default(),
             gaming_feed: CategoryFeed::default(),
             movies_feed: CategoryFeed::default(),
+            trending_feed: CategoryFeed::default(),
             history_confirm_clear: false,
             quality_open: false,
             perf_open: false,
@@ -1478,6 +1488,7 @@ impl VeytuneApp {
         self.feed_done = 0;
         self.feed_added = 0;
         self.feed_failed = 0;
+        self.feed_failed_names.clear();
         self.feed_status = format!("Refreshing {} channels…", channel_ids.len());
         let cancel = Arc::new(AtomicBool::new(false));
         self.feed_cancel = Some(cancel.clone());
@@ -1510,9 +1521,9 @@ impl VeytuneApp {
                         };
                         let result = match invidious {
                             Some(instance) => {
-                                crate::invidious::channel_videos(instance, channel_id, 5)
+                                crate::invidious::channel_videos(instance, channel_id, 15)
                             }
-                            None => ytdlp.channel_videos(channel_id, 5),
+                            None => ytdlp.channel_uploads(channel_id),
                         }
                         .map_err(|e| e.to_string());
                         let _ = sender.send((generation, channel_id.clone(), result));
