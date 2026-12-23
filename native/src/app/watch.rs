@@ -577,6 +577,7 @@ impl VeytuneApp {
                             if resp.clicked() {
                                 open_id = Some(video.id.clone());
                             }
+                            video_context_menu(&resp, video);
                             let channel = if video.uploader.is_empty() {
                                 "Unknown"
                             } else {

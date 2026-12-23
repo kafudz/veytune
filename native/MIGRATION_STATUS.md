@@ -1,6 +1,6 @@
 # Electron/Vue to Rust migration status
 
-This is a staged rewrite of the existing FreeTube application. The native code is a new application under `native/`; it is not a line-by-line translation and it does not yet replace the legacy client.
+This is a staged rewrite of the FreeTube application, not a line-by-line translation. The Electron/Vue code has been removed from this repository; paths such as `src/renderer/` below refer to [upstream FreeTube](https://github.com/FreeTubeApp/FreeTube).
 
 ## Architecture mapping
 
@@ -47,7 +47,7 @@ Export/import of the native format, community posts, keyboard shortcuts beyond E
 3. Port the remaining settings, profiles, playlists and subscription feeds with import/export tests. *(Feeds: legacy cache imported; “Refresh feeds” fetches each subscribed channel with bounded parallelism (4 workers pulling from a shared index — ~30s for 58 channels) and persists into the cache, hence cache-first display. An Invidious feed path exists behind its toggle.)*
 4. Add channel pages, comments, DeArrow, and other user-facing features; decide on playlist editing UI.
 5. Revisit the player decision (above) once parity work no longer blocks on it.
-6. Only after feature parity and data-migration validation, consider changing the default package and removing Electron/Vue code.
+6. Validate feature parity and data migration before calling Veytune a replacement for FreeTube.
 
 ## Validation boundary
 

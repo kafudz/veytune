@@ -61,7 +61,29 @@ impl Tab {
             "library" => Tab::Library,
             "settings" => Tab::Settings,
             "posts" => Tab::Posts,
+            "favorites" => Tab::Favorites,
+            "watch-later" => Tab::WatchLater,
             _ => return None,
+        })
+    }
+
+    /// The `--tab` name for a page that can be opened on its own.
+    fn cli_name(self) -> Option<&'static str> {
+        Some(match self {
+            Tab::Search => "home",
+            Tab::Music => "music",
+            Tab::Gaming => "gaming",
+            Tab::Movies => "movies",
+            Tab::Feed => "subscriptions",
+            Tab::Playlists => "playlists",
+            Tab::History => "history",
+            Tab::Downloads => "downloads",
+            Tab::Library => "library",
+            Tab::Settings => "settings",
+            Tab::Posts => "posts",
+            Tab::Favorites => "favorites",
+            Tab::WatchLater => "watch-later",
+            Tab::Watch | Tab::Channel => return None,
         })
     }
 }
@@ -429,6 +451,34 @@ pub(super) fn cover_uv(src_size: egui::Vec2, dst: egui::Rect) -> egui::Rect {
     }
 }
 
+/// Egui temp-data key carrying the arguments of a requested new window.
+fn new_window_request() -> egui::Id {
+    egui::Id::new("veytune-new-window")
+}
+
+/// Right-click menu entry that asks for a window started with `args`.
+fn open_in_new_window_item(ui: &mut egui::Ui, args: impl FnOnce() -> Vec<String>) {
+    if ui.button("Open in new window").clicked() {
+        let args = args();
+        ui.data_mut(|data| data.insert_temp(new_window_request(), args));
+        ui.close_menu();
+    }
+}
+
+/// Right-click menu of a video thumbnail or title.
+pub(super) fn video_context_menu(response: &egui::Response, video: &Video) {
+    response.context_menu(|ui| {
+        open_in_new_window_item(ui, || match serde_json::to_string(video) {
+            Ok(json) => vec!["--video-json".to_owned(), json],
+            Err(_) => vec!["--video".to_owned(), video.id.clone()],
+        });
+        if ui.button("Copy link").clicked() {
+            ui.ctx().copy_text(video.display_url());
+            ui.close_menu();
+        }
+    });
+}
+
 /// Thumbnail-only rendering (16:9, duration badge). Returns clicked.
 pub(super) fn draw_thumbnail(
     ui: &mut egui::Ui,
@@ -443,6 +493,7 @@ pub(super) fn draw_thumbnail(
     if response.clicked() {
         clicked = true;
     }
+    video_context_menu(&response, video);
     let painter = ui.painter().clone();
     painter.rect_filled(rect, egui::CornerRadius::same(3), theme::p().placeholder);
     match texture {
@@ -517,6 +568,7 @@ pub(super) fn draw_video_card(
                 if title_resp.clicked() {
                     clicked = true;
                 }
+                video_context_menu(&title_resp, video);
                 ui.label(RichText::new(channel).size(9.5).color(theme::p().text_dim));
                 let mut meta = video.duration_label();
                 if let Some(views) = video.view_count {
@@ -1565,7 +1617,7 @@ impl VeytuneApp {
     /// viewports crash winit's X11 close path, observed in testing).
     /// Settings/library files are shared: simultaneous saves from two
     /// windows are last-writer-wins.
-    pub(crate) fn spawn_new_window(&mut self) {
+    pub(crate) fn spawn_new_window(&mut self, args: &[String]) {
         let exe = match std::env::current_exe() {
             Ok(exe) => exe,
             Err(error) => {
@@ -1573,7 +1625,7 @@ impl VeytuneApp {
                 return;
             }
         };
-        match std::process::Command::new(exe).spawn() {
+        match std::process::Command::new(exe).args(args).spawn() {
             Ok(mut child) => {
                 // Reap the child so closed windows don't linger as zombies.
                 self.workers.spawn(move || {
@@ -1587,17 +1639,13 @@ impl VeytuneApp {
 
     /// Apply CLI startup page (`--tab <name>`, `--video <id>`) used by
     /// spawned windows and manual launches alike.
-    pub(crate) fn apply_initial_page(&mut self, tab: Option<Tab>, video_id: Option<String>) {
+    pub(crate) fn apply_initial_page(&mut self, tab: Option<Tab>, video: Option<Video>) {
         if let Some(tab) = tab {
             self.current_tab = tab;
             self.prev_tab = tab;
         }
-        if let Some(video_id) = video_id {
-            if crate::ytdlp::is_valid_video_id(&video_id) {
-                let video = Video {
-                    id: video_id,
-                    ..Default::default()
-                };
+        if let Some(video) = video {
+            if crate::ytdlp::is_valid_video_id(&video.id) {
                 self.open_watch(video, Vec::new());
             }
         }

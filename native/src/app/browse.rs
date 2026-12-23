@@ -150,7 +150,7 @@ impl VeytuneApp {
             self.sidebar_collapsed = !self.sidebar_collapsed;
         }
         if new_window {
-            self.spawn_new_window();
+            self.spawn_new_window(&[]);
         }
         if go_feed {
             self.current_tab = Tab::Feed;
@@ -295,6 +295,11 @@ impl VeytuneApp {
                 label_galley,
                 text_color,
             );
+            if let Some(name) = tab.cli_name() {
+                response.context_menu(|ui| {
+                    open_in_new_window_item(ui, || vec!["--tab".to_owned(), name.to_owned()]);
+                });
+            }
             response.clicked()
         };
         if clicked {
@@ -365,6 +370,7 @@ impl VeytuneApp {
         if title_resp.clicked() {
             *open_index = Some(index);
         }
+        video_context_menu(&title_resp, video);
         let views = video
             .view_count
             .map(|n| format!("{} views", fmt_compact(n)))
@@ -610,6 +616,7 @@ impl VeytuneApp {
                     if resp.clicked() {
                         open_index = Some(index);
                     }
+                    video_context_menu(&resp, video);
                     let author = if entry.author.is_empty() {
                         "Unknown channel"
                     } else {

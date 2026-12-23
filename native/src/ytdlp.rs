@@ -226,7 +226,7 @@ impl YtDlp {
             .is_none_or(|parent| parent.as_os_str().is_empty())
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn with_executable(executable: PathBuf) -> Self {
         Self { executable }
     }
@@ -324,11 +324,6 @@ impl YtDlp {
             bail!("yt-dlp returned an error while checking its version");
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    }
-
-    #[allow(dead_code)]
-    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Video>> {
-        self.search_inner(query, limit, None, None)
     }
 
     pub fn search_with_cancel(
@@ -501,11 +496,6 @@ impl YtDlp {
         let dump: SearchDump = serde_json::from_slice(&output.stdout)
             .context("yt-dlp returned invalid JSON for the channel videos")?;
         Ok(entries_to_videos(dump.entries))
-    }
-
-    #[allow(dead_code)]
-    pub fn video_info(&self, url: &str) -> Result<Video> {
-        self.video_info_inner(url, None)
     }
 
     pub fn video_info_with_cancel(

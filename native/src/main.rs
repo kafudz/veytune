@@ -11,7 +11,8 @@ mod ytjs;
 
 fn main() -> eframe::Result<()> {
     // Optional startup page for spawned windows / manual launches:
-    // `--tab <name>` and/or `--video <id>`.
+    // `--tab <name>` and/or `--video <id>`; `--video-json` is what "Open in
+    // new window" passes so the title and channel survive the hop.
     let mut start_tab = None;
     let mut start_video = None;
     let mut args = std::env::args().skip(1);
@@ -21,7 +22,15 @@ fn main() -> eframe::Result<()> {
                 start_tab = args.next().and_then(|v| app::Tab::from_name(&v));
             }
             "--video" => {
-                start_video = args.next();
+                start_video = args.next().map(|id| model::Video {
+                    id,
+                    ..Default::default()
+                });
+            }
+            "--video-json" => {
+                start_video = args
+                    .next()
+                    .and_then(|json| serde_json::from_str::<model::Video>(&json).ok());
             }
             _ => {}
         }

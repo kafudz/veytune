@@ -2,13 +2,13 @@
 
 A native Rust YouTube client with privacy in mind — no Electron, no Chromium, no Node.js, no Vue. Watch YouTube without advertisements and reduce Google tracking by avoiding a logged-in browser session.
 
-Veytune is the native rewrite of [FreeTube](https://github.com/FreeTubeApp/FreeTube): an `egui`/`eframe` desktop interface in Rust, YouTube search/metadata/downloads through [`yt-dlp`](https://github.com/yt-dlp/yt-dlp), and playback in a persistent `mpv` process combined into the app over its IPC socket (in-app play/pause/seek/volume, watch-progress recording; video embedded in the app window on X11). The legacy Electron/Vue application remains in `src/` as the reference implementation during the migration; the packages in this repository build the native app.
+Veytune is the native rewrite of [FreeTube](https://github.com/FreeTubeApp/FreeTube): an `egui`/`eframe` desktop interface in Rust, YouTube search/metadata/downloads through [`yt-dlp`](https://github.com/yt-dlp/yt-dlp), and playback in a persistent `mpv` process combined into the app over its IPC socket (in-app play/pause/seek/volume, watch-progress recording; video embedded in the app window on X11). The original Electron/Vue code is not part of this repository; see upstream FreeTube for it.
 
 > Neither Veytune nor upstream FreeTube makes network requests anonymous: YouTube can still observe requests and the connecting IP address. A VPN or Tor is recommended.
 
 ## Interface
 
-Modelled on YouTube in the browser (dark theme):
+Modelled on YouTube in the browser, with six themes (Dark, Light, Black, Nord, Dracula, Gruvbox) under **Settings → Appearance**:
 
 - Collapsible sidebar (Home, Music, Gaming, Movies, Subscriptions, Playlists, History, Downloads, Library, Posts, Favorites, Watch Later, Settings), a centered pill search, and multiple windows via the header ⧉ button (each window is a full app instance with its own player)
 - Playlists, Library, and Settings use full-width titled cards that follow the window width; Playlists supports create, inline rename, and two-step delete, and Favorites / Watch Later stay pinned to the sidebar as protected built-in playlists
@@ -18,6 +18,13 @@ Modelled on YouTube in the browser (dark theme):
 - An integrated mpv control bar (play/pause, seek, volume, position) while the video surface is mpv's window
 
 Thumbnails are fetched from allowlisted image hosts (i.ytimg.com, *.googleusercontent.com, *.ggpht.com) and decoded in-app. Flat yt-dlp search entries carry no thumbnail field, so canonical `i.ytimg.com/vi/<id>/hqdefault.jpg` URLs are synthesised from validated video IDs.
+
+### Right-click menu
+
+- On a video thumbnail or title (grids, search results, history, playlists, Up next): **Open in new window** or **Copy link**
+- On a sidebar entry: **Open in new window** starts another window on that page
+
+Each window is a separate process with its own player. Windows share the settings and library files, so when two save at once the last one wins.
 
 ## Features
 
@@ -52,9 +59,9 @@ Veytune is a staged rewrite and is **not yet at feature parity** with upstream F
 | DeArrow | ✅ opt-in titles/thumbnails |
 | Browser-extension deep links | ❌ |
 | External player | ✅ mpv integrated via IPC (also the player) |
-| Full theme support | ❌ (fixed dark theme) |
+| Full theme support | ◐ six built-in themes; no custom colors |
 | Video screenshot | ✅ mpv capture to `~/Pictures` (optional downscale) |
-| Multiple windows | ✅ separate processes via header ⧉ button |
+| Multiple windows | ✅ separate processes via header ⧉ button or right-click |
 | Mini player (PiP) | ✅ on X11 (floating embed window) |
 | Keyboard shortcuts | ◐ Esc cancels search/refresh |
 | Family-friendly filter | ❌ |
@@ -93,8 +100,6 @@ cd packaging/local && makepkg -si
 
 These install the `veytune` binary, desktop entry, and icon. They do **not** replace upstream FreeTube packages.
 
-> Do not run `makepkg` with the repository root as its start directory: makepkg would use the legacy `src/` directory as its build tree.
-
 ### From source
 
 ```sh
@@ -103,6 +108,8 @@ cd native
 cargo build --release
 ./target/release/veytune
 ```
+
+Optional start page or video: `veytune --tab subscriptions`, `veytune --video <video-id>`.
 
 `yt-dlp` must be on `PATH`, or set `VEYTUNE_YT_DLP_PATH` (the pre-rename `RUSTUBE_YT_DLP_PATH`/`FREETUBE_YT_DLP_PATH` are still honoured). Playback needs `mpv`.
 
@@ -122,7 +129,7 @@ GitHub is the default remote. The GitLab mirror retains `.gitlab-ci.yml` (fmt/te
 
 ## Relationship to upstream FreeTube
 
-Veytune is developed from the FreeTube codebase and is distributed under the same license. The Electron/Vue application in `src/` is the upstream reference implementation; official FreeTube downloads and documentation remain at [freetubeapp.io](https://freetubeapp.io/) and [github.com/FreeTubeApp/FreeTube](https://github.com/FreeTubeApp/FreeTube). This repository does not replace the upstream packages until feature and data-migration parity is reached.
+Veytune is developed from the FreeTube codebase and is distributed under the same license. Official FreeTube source, downloads and documentation are at [github.com/FreeTubeApp/FreeTube](https://github.com/FreeTubeApp/FreeTube) and [freetubeapp.io](https://freetubeapp.io/). Veytune does not replace the upstream packages.
 
 ## License
 

@@ -522,6 +522,12 @@ impl eframe::App for VeytuneApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.set_zoom_factor(self.settings.ui_scale.clamp(0.7, 1.6));
         self.receive_background_events(ctx);
+        // Set by a right-click menu during the previous frame.
+        if let Some(args) =
+            ctx.data_mut(|data| data.remove_temp::<Vec<String>>(new_window_request()))
+        {
+            self.spawn_new_window(&args);
+        }
         // Embedded fullscreen: the app window itself goes fullscreen and
         // only the video surface is drawn (mpv's own fullscreen property
         // is a no-op for a --wid child). Esc (or playback stopping) exits.

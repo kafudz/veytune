@@ -30,17 +30,17 @@ fn hint(ui: &mut egui::Ui, text: impl Into<String>) {
 }
 
 /// A full-width row with a left label and right-aligned action buttons.
-/// Returns true when a right-side action was clicked (`None` = none).
+/// Returns the title label's response (for its right-click menu).
 fn action_row(
     ui: &mut egui::Ui,
     title: &str,
     subtitle: &str,
-    actions: impl FnOnce(&mut egui::Ui) -> bool,
-) -> bool {
-    let mut clicked = false;
+    actions: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
     ui.horizontal(|ui| {
         ui.set_min_width(ui.available_width());
-        ui.label(RichText::new(title).size(10.5));
+        let title_resp =
+            ui.add(egui::Label::new(RichText::new(title).size(10.5)).sense(egui::Sense::click()));
         if !subtitle.is_empty() {
             ui.label(
                 RichText::new(subtitle)
@@ -48,13 +48,10 @@ fn action_row(
                     .color(theme::p().text_muted),
             );
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if actions(ui) {
-                clicked = true;
-            }
-        });
-    });
-    clicked
+        ui.with_layout(Layout::right_to_left(Align::Center), actions);
+        title_resp
+    })
+    .inner
 }
 
 /// Muted placeholder text for an empty card list.
@@ -214,7 +211,7 @@ impl VeytuneApp {
                             } else {
                                 &video.author
                             };
-                            action_row(ui, &video.title, author, |ui| {
+                            let row = action_row(ui, &video.title, author, |ui| {
                                 if ui
                                     .small_button("✕")
                                     .on_hover_text("Remove from playlist")
@@ -222,8 +219,16 @@ impl VeytuneApp {
                                 {
                                     remove_target = Some((pid.clone(), video.video_id.clone()));
                                 }
-                                false
                             });
+                            video_context_menu(
+                                &row,
+                                &Video {
+                                    id: video.video_id.clone(),
+                                    title: video.title.clone(),
+                                    uploader: video.author.clone(),
+                                    ..Default::default()
+                                },
+                            );
                         }
                         if playlist.videos.len() > 30 {
                             empty_note(ui, &format!("… and {} more", playlist.videos.len() - 30));
@@ -308,7 +313,7 @@ impl VeytuneApp {
                                 .unwrap_or_else(|| std::ffi::OsStr::new(""))
                                 .to_string_lossy()
                                 .into_owned();
-                            action_row(ui, &format!("♪  {name}"), "", |_| false);
+                            action_row(ui, &format!("♪  {name}"), "", |_| {});
                         }
                     });
             }
@@ -335,7 +340,6 @@ impl VeytuneApp {
                                 if ui.small_button("Unsubscribe").clicked() {
                                     unsubscribe_id = Some(channel.id.clone());
                                 }
-                                false
                             });
                         }
                     });
@@ -361,7 +365,16 @@ impl VeytuneApp {
                     .max_height(200.0)
                     .show(ui, |ui| {
                         for entry in &self.library.history {
-                            action_row(ui, &entry.title, &entry.author, |_| false);
+                            let row = action_row(ui, &entry.title, &entry.author, |_| {});
+                            video_context_menu(
+                                &row,
+                                &Video {
+                                    id: entry.video_id.clone(),
+                                    title: entry.title.clone(),
+                                    uploader: entry.author.clone(),
+                                    ..Default::default()
+                                },
+                            );
                         }
                     });
             }
@@ -388,7 +401,6 @@ impl VeytuneApp {
                                     if !active && ui.small_button("Use").clicked() {
                                         activate_id = Some(profile.id.clone());
                                     }
-                                    false
                                 },
                             );
                         }
@@ -431,7 +443,7 @@ impl VeytuneApp {
                     .max_height(140.0)
                     .show(ui, |ui| {
                         for entry in &self.library.search_history {
-                            action_row(ui, &entry.query, "", |_| false);
+                            action_row(ui, &entry.query, "", |_| {});
                         }
                     });
                 ui.add_space(6.0);
