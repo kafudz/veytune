@@ -82,7 +82,14 @@ makepkg -si
 VCS package (tracks `main`):
 
 ```sh
-# copy the repository-root PKGBUILD into a clean directory, then:
+# copy packaging/git/{PKGBUILD,.SRCINFO} into a clean directory, then:
+makepkg -si
+```
+
+Local package (builds this working tree, including uncommitted changes):
+
+```sh
+cd packaging/local
 makepkg -si
 ```
 

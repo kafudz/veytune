@@ -23,7 +23,7 @@ conflicts=('veytune' 'veytune-git')
 options=('!strip' '!debug' '!lto')
 
 build() {
-  cd "$startdir/../native"
+  cd "$startdir/../../native"
   export CARGO_INCREMENTAL=0
   export RUSTFLAGS="--remap-path-prefix=$srcdir=/build"
   # Build output stays in makepkg's tree, not in the source tree.
@@ -31,14 +31,14 @@ build() {
 }
 
 check() {
-  cd "$startdir/../native"
+  cd "$startdir/../../native"
   export CARGO_INCREMENTAL=0
   export RUSTFLAGS="--remap-path-prefix=$srcdir=/build"
   cargo test --release --locked --target-dir "$srcdir/cargo-target"
 }
 
 package() {
-  local repo="$startdir/.."
+  local repo="$startdir/../.."
 
   install -Dm755 "$srcdir/cargo-target/release/veytune" "$pkgdir/usr/bin/veytune"
   install -Dm644 "$repo/_icons/icon.svg" \
