@@ -27,6 +27,7 @@ pkgbase = veytune-git
 	optdepends = deno: JS runtime yt-dlp uses for YouTube challenge solving (recommended)
 	provides = veytune
 	conflicts = veytune
+	conflicts = veytune-local
 	options = !strip
 	options = !debug
 	options = !lto

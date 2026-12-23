@@ -1,7 +1,7 @@
 # Veytune local package: builds the source tree this file sits in
 # (nothing is cloned). Uncommitted changes are included.
 #
-#   cd local && makepkg -si
+#   cd packaging/local && makepkg -si
 #
 pkgname=veytune-local
 pkgver=0.5.1

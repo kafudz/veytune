@@ -79,23 +79,21 @@ Release package (from the `v0.5.1` tag):
 makepkg -si
 ```
 
-VCS package (tracks `main`):
+VCS package (tracks `main` on GitHub):
 
 ```sh
-# copy packaging/git/{PKGBUILD,.SRCINFO} into a clean directory, then:
-makepkg -si
+cd packaging/git && makepkg -si
 ```
 
-Local package (builds this working tree, including uncommitted changes):
+Local package (builds this source tree, including uncommitted changes):
 
 ```sh
-cd packaging/local
-makepkg -si
+cd packaging/local && makepkg -si
 ```
 
 These install the `veytune` binary, desktop entry, and icon. They do **not** replace upstream FreeTube packages.
 
-> **Never run `makepkg` in the repository root.** makepkg uses `$startdir/src` as its build tree, which in this repository is the legacy Electron `src/` directory — building there pollutes/confuses the reference tree (and stale PKGBUILD copies pre-dating the Veytune rename will look for the old `freetube-native` binary and fail in `package()`). Always copy the PKGBUILD to a clean empty directory and build there, as shown above. If you previously built in the repo root, delete the resulting `src/cargo-target` and `src/cargo-home` directories.
+> Do not run `makepkg` with the repository root as its start directory: makepkg would use the legacy `src/` directory as its build tree.
 
 ### From source
 

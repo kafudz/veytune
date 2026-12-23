@@ -1,6 +1,7 @@
 # Maintainer: Veytune contributors
 # VCS package for Veytune (tracks the main branch).
-# Build from a clean, empty directory (never from the repository root).
+#
+#   cd packaging/git && makepkg -si
 
 pkgname=veytune-git
 pkgver=0.5.1.r0.g0000000
@@ -30,7 +31,7 @@ optdepends=('noto-fonts: default UI font'
             'noto-fonts-cjk: CJK fallback font (second loaded)'
             'ttf-dejavu: fallback font for sidebar icon glyphs'
             'deno: JS runtime yt-dlp uses for YouTube challenge solving (recommended)')
-conflicts=('veytune')
+conflicts=('veytune' 'veytune-local')
 # The Cargo release profile already strips the binary.
 # !lto: makepkg would append -flto=auto to CFLAGS, making aws-lc-sys's
 # C objects GCC LTO bitcode that rust-lld cannot link (undefined

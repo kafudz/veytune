@@ -50,7 +50,7 @@ cargo build --release
 ./target/release/veytune
 ```
 
-For an Arch Linux package, copy `native/PKGBUILD` and `native/.SRCINFO` to a clean build directory, then run `makepkg -si`. The VCS package lives in `../packaging/git/PKGBUILD` (with `../packaging/git/.SRCINFO`), and `../packaging/local/PKGBUILD` builds the current working tree in place.
+For an Arch Linux package, copy `native/PKGBUILD` and `native/.SRCINFO` to a clean build directory, then run `makepkg -si`. Do not replace the existing root `PKGBUILD`: it continues to package the legacy Electron application until the native implementation reaches feature and data-migration parity.
 
 `yt-dlp` must be in `PATH`, or `VEYTUNE_YT_DLP_PATH` can point to its executable (the pre-rename `RUSTUBE_YT_DLP_PATH`/`FREETUBE_YT_DLP_PATH` are still honoured). `mpv` is needed for playback and `ffmpeg` is recommended for merging separate audio/video streams.
 
