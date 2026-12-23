@@ -50,7 +50,7 @@ cargo build --release
 ./target/release/veytune
 ```
 
-For an Arch Linux package, copy `native/PKGBUILD` and `native/.SRCINFO` to a clean build directory, then run `makepkg -si`.
+For an Arch Linux release package, copy `native/PKGBUILD` and `native/.SRCINFO` to a clean build directory, then run `makepkg -si`. The VCS package is `../packaging/git/PKGBUILD` (with `.SRCINFO`), and the local working-tree package is `../packaging/local/PKGBUILD`.
 
 `yt-dlp` must be in `PATH`, or `VEYTUNE_YT_DLP_PATH` can point to its executable (the pre-rename `RUSTUBE_YT_DLP_PATH`/`FREETUBE_YT_DLP_PATH` are still honoured). `mpv` is needed for playback and `ffmpeg` is recommended for merging separate audio/video streams.
 
@@ -68,7 +68,7 @@ The native implementation stores its settings at the platform configuration dire
 
 ## Compatibility note
 
-Do not remove the legacy `src/` tree or change the default package to this implementation until the missing FreeTube features are ported and the migration is validated on more databases. The importer covers all six stores (validated against one real installation plus fixtures); playlist editing, export, and the remaining features are still outstanding. The old databases remain untouched by this prototype.
+The original Electron/Vue FreeTube sources are no longer part of this repository; see upstream FreeTube for them. The native app imports all six legacy stores (validated against one real installation plus fixtures); importing never modifies the legacy databases.
 
 ## Checks
 
