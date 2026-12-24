@@ -273,6 +273,105 @@ export async function __veytune_posts(channelId) {
     .filter((p) => p.post_id);
 }
 
+// The entries of one channel tab. YouTube answers with the Home tab when a
+// channel lacks the one asked for, so only the matching selected tab is read.
+export function __veytune_parse_tab(data, name, channelId, channelName) {
+  const page = data && data.contents && data.contents.twoColumnBrowseResultsRenderer;
+  if (!page) throw new Error("unexpected channel response");
+  const tab = (page.tabs || [])
+    .map((t) => t.tabRenderer)
+    .find((t) => {
+      const meta = t && t.selected && t.endpoint && t.endpoint.commandMetadata;
+      const url = (meta && meta.webCommandMetadata && meta.webCommandMetadata.url) || "";
+      return url.split("?")[0].endsWith("/" + name);
+    });
+  if (!tab) return [];
+  const out = [];
+  const add = (id, title, age, length, views) => {
+    if (!id || !title) return;
+    out.push({
+      id,
+      title,
+      uploader: channelName,
+      channel_id: channelId,
+      duration: __vtDuration({ text: length || "" }) || null,
+      view_count: views ? __vtCount(views) : null,
+      timestamp: __vtAgeText(age),
+      thumbnail: null,
+      is_short: name === "shorts",
+      is_stream: name === "streams",
+    });
+  };
+  const walk = (node) => {
+    if (!node || typeof node !== "object" || out.length >= (name === "videos" ? 15 : 5)) return;
+    const short = node.shortsLockupViewModel;
+    const lockup = node.lockupViewModel;
+    const video = node.videoRenderer || node.gridVideoRenderer;
+    if (short) {
+      const cmd = short.onTap && short.onTap.innertubeCommand;
+      const text = short.overlayMetadata || {};
+      add(
+        cmd && cmd.reelWatchEndpoint && cmd.reelWatchEndpoint.videoId,
+        text.primaryText && text.primaryText.content,
+        null,
+        null,
+        text.secondaryText && text.secondaryText.content,
+      );
+    } else if (lockup) {
+      if (lockup.contentType && lockup.contentType !== "LOCKUP_CONTENT_TYPE_VIDEO") return;
+      const md = (lockup.metadata && lockup.metadata.lockupMetadataViewModel) || {};
+      const rows =
+        (md.metadata && md.metadata.contentMetadataViewModel && md.metadata.contentMetadataViewModel.metadataRows) || [];
+      const parts = rows
+        .flatMap((r) => r.metadataParts || [])
+        .map((p) => (p.text && p.text.content) || "");
+      const length = JSON.stringify(lockup.contentImage || {}).match(/"text":"(\d+(?::\d\d)+)"/);
+      add(
+        lockup.contentId,
+        md.title && md.title.content,
+        parts.find((p) => /\bago\b/i.test(p)),
+        length && length[1],
+        parts.find((p) => /view|watching/i.test(p)),
+      );
+    } else if (video) {
+      add(
+        video.videoId,
+        __vtRuns(video.title),
+        __vtRuns(video.publishedTimeText),
+        __vtRuns(video.lengthText),
+        __vtRuns(video.viewCountText),
+      );
+    } else {
+      Object.values(node).forEach(walk);
+    }
+  };
+  walk(tab.content);
+  // A tab with contents but nothing readable means the layout changed.
+  const text = JSON.stringify(tab.content || {});
+  if (!out.length && /"videoId"|"contentId"/.test(text)) throw new Error("unreadable " + name + " tab");
+  return out;
+}
+
+export async function __veytune_uploads(channelId) {
+  const it = await __vtInit();
+  const tabs = [
+    ["videos", "EgZ2aWRlb3PyBgQKAjoA"],
+    ["streams", "EgdzdHJlYW1z8gYECgJ6AA%3D%3D"],
+    ["shorts", "EgZzaG9ydHPyBgUKA5oBAA%3D%3D"],
+  ];
+  const videos = [];
+  let avatar = null;
+  for (const [name, params] of tabs) {
+    const res = await it.actions.execute("/browse", { browseId: channelId, params, parse: false });
+    const meta = (res.data.metadata && res.data.metadata.channelMetadataRenderer) || {};
+    avatar = avatar || __vtImage({ image: meta.avatar }) || null;
+    for (const v of __veytune_parse_tab(res.data, name, channelId, meta.title || "")) {
+      if (!videos.some((seen) => seen.id === v.id)) videos.push(v);
+    }
+  }
+  return { videos, avatar };
+}
+
 export async function __veytune_comments(videoId) {
   const it = await __vtInit();
   const section = await it.getComments(videoId);
@@ -294,7 +393,124 @@ pub type PostsReply = (String, Result<Vec<CommunityPost>, String>);
 
 /// Work queued to the embedded-JS worker thread. Replies reuse the
 /// exact channel shapes the app already polls for yt-dlp jobs.
+/// (refresh generation, channel ID, its uploads and picture)
+pub type FeedReply = (u64, String, Result<(Vec<Video>, Option<String>), String>);
+
+/// A refresh in progress, worked through one channel at a time.
+pub struct FeedJob {
+    pub generation: u64,
+    pub channels: std::collections::VecDeque<String>,
+    pub cancel: std::sync::Arc<AtomicBool>,
+    pub ytdlp: YtDlp,
+    pub reply: Sender<FeedReply>,
+    /// How many channels had to be fetched by yt-dlp after all.
+    #[cfg_attr(not(feature = "embedded-js"), allow(dead_code))]
+    pub fallbacks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// The yt-dlp (or Invidious) refresh, two channels at a time: each yt-dlp
+/// is a Python process, and more of them made the whole machine busy.
+pub fn refresh_with_ytdlp(
+    channel_ids: &[String],
+    generation: u64,
+    cancel: &AtomicBool,
+    ytdlp: &YtDlp,
+    invidious: Option<&str>,
+    sender: &Sender<FeedReply>,
+) {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            let next = &next;
+            scope.spawn(move || loop {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(channel_id) = channel_ids.get(index) else {
+                    break;
+                };
+                let result = match invidious {
+                    Some(instance) => crate::invidious::channel_videos(instance, channel_id, 15)
+                        .map(|videos| (videos, None)),
+                    None => ytdlp.channel_uploads(channel_id),
+                }
+                .map_err(|e| e.to_string());
+                let _ = sender.send((generation, channel_id.clone(), result));
+            });
+        }
+    });
+}
+
+#[cfg(feature = "embedded-js")]
+fn uploads_with_session(
+    session: &mut Session,
+    channel_id: &str,
+) -> Result<(Vec<Video>, Option<String>), String> {
+    let value = call(session, "__veytune_uploads", json!([channel_id]))?;
+    let items = value["videos"]
+        .as_array()
+        .ok_or_else(|| "youtubei.js uploads returned no list".to_owned())?;
+    let videos = items
+        .iter()
+        .filter_map(|item| {
+            let mut video = video_from_json(item)?;
+            video.is_short = item["is_short"].as_bool().unwrap_or(false);
+            video.is_stream = item["is_stream"].as_bool().unwrap_or(false);
+            Some(video)
+        })
+        .collect();
+    Ok((videos, value["avatar"].as_str().map(str::to_owned)))
+}
+
+#[cfg(feature = "embedded-js")]
+/// Fetch the next channel. False once the job is over. Channels that fail
+/// are handed to yt-dlp on their own thread when the rest are done; after
+/// three failures in a row the remainder go there straight away.
+fn feed_step(
+    job: &mut FeedJob,
+    session: &mut Option<Session>,
+    failed: &mut Vec<String>,
+    streak: &mut usize,
+) -> bool {
+    if job.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    if let Some(channel_id) = job.channels.pop_front() {
+        match ensure_session(session).and_then(|s| uploads_with_session(s, &channel_id)) {
+            Ok(uploads) => {
+                *streak = 0;
+                let _ = job.reply.send((job.generation, channel_id, Ok(uploads)));
+            }
+            Err(error) => {
+                eprintln!("veytune: built-in refresh of {channel_id} failed: {error}");
+                failed.push(channel_id);
+                *streak += 1;
+                if *streak >= 3 {
+                    failed.extend(job.channels.drain(..));
+                }
+            }
+        }
+    }
+    if !job.channels.is_empty() {
+        return true;
+    }
+    if !failed.is_empty() {
+        let ids = std::mem::take(failed);
+        job.fallbacks
+            .store(ids.len(), std::sync::atomic::Ordering::Relaxed);
+        let (generation, cancel) = (job.generation, job.cancel.clone());
+        let (ytdlp, reply) = (job.ytdlp.clone(), job.reply.clone());
+        std::thread::spawn(move || {
+            refresh_with_ytdlp(&ids, generation, &cancel, &ytdlp, None, &reply);
+        });
+    }
+    false
+}
+
 pub enum YtJsJob {
+    /// Subscription refresh without a yt-dlp process per channel.
+    Feed(FeedJob),
     /// Community posts of one channel. There is no yt-dlp fallback.
     Posts {
         channel_id: String,
@@ -615,8 +831,34 @@ fn search_with_session(
 /// Worker thread entry: owns the JS runtime for its whole lifetime.
 pub fn run_worker(rx: Receiver<YtJsJob>) {
     let mut session: Option<Session> = None;
-    while let Ok(job) = rx.recv() {
+    let mut feed: Option<FeedJob> = None;
+    let mut failed = Vec::new();
+    let mut streak = 0;
+    loop {
+        // Other jobs go first; the refresh moves on whenever none waits.
+        let job = if let Some(active) = &mut feed {
+            match rx.try_recv() {
+                Ok(job) => job,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    if !feed_step(active, &mut session, &mut failed, &mut streak) {
+                        feed = None;
+                    }
+                    continue;
+                }
+            }
+        } else {
+            match rx.recv() {
+                Ok(job) => job,
+                Err(_) => break,
+            }
+        };
         match job {
+            YtJsJob::Feed(job) => {
+                failed.clear();
+                streak = 0;
+                feed = Some(job);
+            }
             YtJsJob::Posts { channel_id, reply } => {
                 let result = (|| -> Result<Vec<CommunityPost>, String> {
                     let session = ensure_session(&mut session)?;
@@ -713,6 +955,17 @@ pub fn run_worker(rx: Receiver<YtJsJob>) {
     // Slim build (no embedded JS): every job takes the yt-dlp path.
     while let Ok(job) = rx.recv() {
         match job {
+            YtJsJob::Feed(job) => {
+                let ids: Vec<String> = job.channels.into_iter().collect();
+                refresh_with_ytdlp(
+                    &ids,
+                    job.generation,
+                    &job.cancel,
+                    &job.ytdlp,
+                    None,
+                    &job.reply,
+                );
+            }
             YtJsJob::Posts { channel_id, reply } => {
                 let error = "Posts need a build with the embedded-js feature".to_owned();
                 let _ = reply.send((channel_id, Err(error)));

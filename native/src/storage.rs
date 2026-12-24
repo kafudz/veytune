@@ -35,6 +35,8 @@ pub struct Settings {
     /// failure falls back to yt-dlp. Playback/downloads always use
     /// yt-dlp. Adds ~62MB to the binary (V8).
     pub ytjs_enabled: bool,
+    /// Refresh subscriptions with the built-in extractor, not yt-dlp.
+    pub builtin_refresh: bool,
     /// Invidious instance host (e.g. `inv.nadeko.net`); used only when enabled.
     pub invidious_instance: String,
     /// Player quality preference: `"auto"` (settings cap), a height cap
@@ -69,6 +71,7 @@ impl Default for Settings {
             dearrow: false,
             invidious_enabled: false,
             ytjs_enabled: true,
+            builtin_refresh: false,
             invidious_instance: String::new(),
             quality_override: "auto".to_owned(),
             performance: "balanced".to_owned(),

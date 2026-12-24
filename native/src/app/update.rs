@@ -537,6 +537,11 @@ impl VeytuneApp {
                     "Feed refresh finished: {}/{} channels processed",
                     self.feed_done, self.feed_total
                 );
+                let fallbacks = self.feed_fallbacks.load(Ordering::Relaxed);
+                if fallbacks > 0 {
+                    self.feed_status
+                        .push_str(&format!(" ({fallbacks} needed yt-dlp)"));
+                }
                 if !self.feed_failed_names.is_empty() {
                     let names = self.feed_failed_names.join(", ");
                     self.feed_status.push_str(&format!(". Failed: {names}"));

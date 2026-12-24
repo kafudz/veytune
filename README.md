@@ -28,6 +28,7 @@ Each window is a separate process with its own player. Windows share the setting
 
 ### Home, channels and chapters
 
+- Optional lighter subscription refresh through the built-in youtubei.js (Settings), with yt-dlp as fallback
 - Home has Videos, Shorts, Live and Posts tabs for your subscriptions
 - A channel page has Videos and Shorts tabs
 - Autoplay switch beside Up next plays the next video in the list

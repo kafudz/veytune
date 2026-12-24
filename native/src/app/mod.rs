@@ -248,7 +248,7 @@ struct DownloadTask {
 type SearchReply = (u64, Result<Vec<Video>, String>);
 
 /// A feed-refresh worker reply: `(generation, channel_id, videos)`.
-type FeedReply = (u64, String, Result<(Vec<Video>, Option<String>), String>);
+use crate::ytjs::FeedReply;
 
 /// One persistent, IPC-controlled mpv process plus its playback state.
 /// The video surface is mpv's own window; transport controls and progress
@@ -692,6 +692,8 @@ pub struct VeytuneApp {
     /// Feed-refresh worker replies: `(generation, channel_id, result)`.
     feed_receiver: Option<Receiver<FeedReply>>,
     feed_cancel: Option<Arc<AtomicBool>>,
+    /// Channels the built-in refresh passed on to yt-dlp.
+    feed_fallbacks: Arc<std::sync::atomic::AtomicUsize>,
     feed_generation: u64,
     feed_status: String,
     feed_done: usize,
@@ -1093,6 +1095,7 @@ impl VeytuneApp {
             import_receiver: None,
             feed_receiver: None,
             feed_cancel: None,
+            feed_fallbacks: Arc::default(),
             feed_generation: 0,
             feed_status: String::new(),
             feed_done: 0,
@@ -1602,39 +1605,31 @@ impl VeytuneApp {
             .settings
             .invidious_enabled
             .then(|| self.settings.invidious_instance.clone());
-        self.workers.spawn(move || {
-            // Two at a time: each yt-dlp is a Python process, and more of
-            // them made the whole machine busy during a refresh.
-            let next = std::sync::atomic::AtomicUsize::new(0);
-            std::thread::scope(|scope| {
-                for _ in 0..2 {
-                    let sender = &sender;
-                    let next = &next;
-                    let cancel = &cancel;
-                    let ytdlp = &ytdlp;
-                    let invidious = &invidious;
-                    let channel_ids = &channel_ids;
-                    scope.spawn(move || loop {
-                        if cancel.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(channel_id) = channel_ids.get(index) else {
-                            break;
-                        };
-                        let result = match invidious {
-                            Some(instance) => {
-                                crate::invidious::channel_videos(instance, channel_id, 15)
-                                    .map(|videos| (videos, None))
-                            }
-                            None => ytdlp.channel_uploads(channel_id),
-                        }
-                        .map_err(|e| e.to_string());
-                        let _ = sender.send((generation, channel_id.clone(), result));
-                    });
-                }
+        self.feed_fallbacks = Arc::default();
+        let builtin =
+            self.settings.builtin_refresh && self.settings.ytjs_enabled && invidious.is_none();
+        if builtin {
+            let job = crate::ytjs::FeedJob {
+                generation,
+                channels: channel_ids.into(),
+                cancel,
+                ytdlp,
+                reply: sender,
+                fallbacks: self.feed_fallbacks.clone(),
+            };
+            let _ = self.ytjs_sender.send(crate::ytjs::YtJsJob::Feed(job));
+        } else {
+            self.workers.spawn(move || {
+                crate::ytjs::refresh_with_ytdlp(
+                    &channel_ids,
+                    generation,
+                    &cancel,
+                    &ytdlp,
+                    invidious.as_deref(),
+                    &sender,
+                );
             });
-        });
+        }
         self.feed_receiver = Some(receiver);
         self.error_message = None;
     }
