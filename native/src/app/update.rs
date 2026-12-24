@@ -212,6 +212,25 @@ impl VeytuneApp {
             }
         }
 
+        if let Some(polled) = self
+            .channel_shorts_receiver
+            .as_ref()
+            .map(Receiver::try_recv)
+        {
+            if !matches!(polled, Err(TryRecvError::Empty)) {
+                self.channel_shorts_receiver = None;
+                let shown = self.channel_page.as_ref().map(|(id, _)| id.clone());
+                if let Ok((channel_id, result)) = polled {
+                    if shown == Some(channel_id) {
+                        self.channel_shorts = Some(result.unwrap_or_else(|error| {
+                            eprintln!("veytune: channel shorts: {error}");
+                            Vec::new()
+                        }));
+                    }
+                }
+            }
+        }
+
         if let Some(Ok((channel_id, avatar))) =
             self.avatar_receiver.as_ref().map(Receiver::try_recv)
         {
@@ -226,12 +245,14 @@ impl VeytuneApp {
                 self.posts_receiver = None;
                 match polled {
                     Ok((_, Ok(posts))) if !posts.is_empty() => {
+                        self.posts_found += posts.len();
                         self.library.merge_posts(posts);
                         self.save_library_best_effort();
                     }
                     Ok((id, Err(error))) => {
                         self.posts_failed += 1;
                         eprintln!("veytune: posts of {id}: {error}");
+                        self.posts_error = error;
                     }
                     _ => {}
                 }
@@ -356,6 +377,18 @@ impl VeytuneApp {
                     }
                     PlayerEvent::Ended => ended = true,
                     PlayerEvent::Disconnected => disconnected = true,
+                }
+            }
+            // A late end event for the previous file arrives before the
+            // new one has a duration; it must not skip the new video.
+            let finished = self
+                .player
+                .as_ref()
+                .is_some_and(|s| !s.ended && !s.loop_on && s.duration > 0.0);
+            if ended && finished && self.settings.autoplay {
+                self.save_player_progress();
+                if self.play_next() {
+                    ended = false;
                 }
             }
             if ended {
@@ -806,6 +839,7 @@ impl eframe::App for VeytuneApp {
             || self.feed_receiver.is_some()
             || self.avatar_receiver.is_some()
             || self.posts_receiver.is_some()
+            || self.channel_shorts_receiver.is_some()
             || self.downloads.iter().any(|task| !task.finished)
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));

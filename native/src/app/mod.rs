@@ -735,6 +735,10 @@ pub struct VeytuneApp {
     channel_page: Option<(String, String)>,
     channel_videos: Vec<Video>,
     channel_receiver: Option<ChannelReceiver>,
+    /// The channel page's Shorts, fetched when that tab is first opened.
+    channel_shorts: Option<Vec<Video>>,
+    channel_shorts_receiver: Option<ChannelReceiver>,
+    channel_shorts_tab: bool,
     /// Channel pictures learnt this session, by channel ID.
     channel_avatars: std::collections::HashMap<String, String>,
     avatar_receiver: Option<Receiver<(String, Option<String>)>>,
@@ -768,6 +772,8 @@ pub struct VeytuneApp {
     /// Which tab of the Home page is showing.
     home_tab: Tab,
     posts_failed: usize,
+    posts_found: usize,
+    posts_error: String,
     posts_status: String,
     comments: Vec<crate::model::Comment>,
     comments_loading: bool,
@@ -1023,6 +1029,11 @@ impl VeytuneApp {
                 .insert(egui::TextStyle::Small, egui::FontId::proportional(9.0));
             style.spacing.item_spacing = Vec2::new(8.0, 6.0);
             style.spacing.button_padding = Vec2::new(9.0, 5.0);
+            // Scrollbars stay slim, also while hovered.
+            let mut scroll = egui::style::ScrollStyle::floating();
+            scroll.bar_width = 4.0;
+            scroll.floating_width = 2.0;
+            style.spacing.scroll = scroll;
         });
 
         let x11_parent = {
@@ -1109,6 +1120,9 @@ impl VeytuneApp {
             channel_page: None,
             channel_videos: Vec::new(),
             channel_receiver: None,
+            channel_shorts: None,
+            channel_shorts_receiver: None,
+            channel_shorts_tab: false,
             channel_avatars: std::collections::HashMap::new(),
             avatar_receiver: None,
             expanded_posts: std::collections::HashSet::new(),
@@ -1130,6 +1144,8 @@ impl VeytuneApp {
             posts_requested: false,
             home_tab: Tab::Feed,
             posts_failed: 0,
+            posts_found: 0,
+            posts_error: String::new(),
             posts_status: String::new(),
             comments: Vec::new(),
             comments_loading: false,
@@ -1535,14 +1551,20 @@ impl VeytuneApp {
         }
         self.posts_queue = self.active_channel_ids().into_iter().collect();
         self.posts_failed = 0;
+        self.posts_found = 0;
+        self.posts_error.clear();
         self.next_posts_job();
     }
 
     fn next_posts_job(&mut self) {
         let Some(channel_id) = self.posts_queue.pop_front() else {
             self.posts_status = match self.posts_failed {
-                0 => String::new(),
-                n => format!("Posts could not be read for {n} channels"),
+                0 => format!("Updated: {} posts read", self.posts_found),
+                n => format!(
+                    "{} posts read, {n} channels failed: {}",
+                    self.posts_found,
+                    self.posts_error.lines().next().unwrap_or_default()
+                ),
             };
             return;
         };
@@ -1768,7 +1790,29 @@ impl VeytuneApp {
         self.play_video(&video);
     }
 
-    /// Latest cached feed videos as owned `Video`s (newest first).
+    /// A video finished: go on to the next one of the list, staying on
+    /// whichever page is open. False when there is nothing to play.
+    fn play_next(&mut self) -> bool {
+        let Some(current) = self.player.as_ref().map(|s| s.video_id.clone()) else {
+            return false;
+        };
+        let Some(next) = next_in_queue(&self.watch_queue, &current).cloned() else {
+            return false;
+        };
+        if self.current_tab == Tab::Watch {
+            let queue = self.watch_queue.clone();
+            self.open_watch(next, queue);
+        } else {
+            self.watch = Some(next.clone());
+            self.dearrow_state = None;
+            self.comments.clear();
+            self.comments_for = None;
+            self.comments_loading = false;
+            self.play_video(&next);
+        }
+        true
+    }
+
     /// Remember a channel's picture; true when a subscription changed.
     fn set_avatar(&mut self, channel_id: &str, avatar: Option<String>) -> bool {
         let Some(url) = avatar else {
@@ -1811,8 +1855,29 @@ impl VeytuneApp {
     }
 }
 
+/// The entry after `current`; the list does not wrap around.
+fn next_in_queue<'a>(queue: &'a [Video], current: &str) -> Option<&'a Video> {
+    let at = queue.iter().position(|v| v.id == current)?;
+    queue.get(at + 1).filter(|v| v.id != current)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn autoplay_takes_the_next_entry_and_stops_at_the_end() {
+        let queue: Vec<crate::model::Video> = ["a", "b"]
+            .iter()
+            .map(|id| crate::model::Video {
+                id: (*id).to_owned(),
+                ..Default::default()
+            })
+            .collect();
+        let next = |id| super::next_in_queue(&queue, id).map(|v| v.id.as_str());
+        assert_eq!(next("a"), Some("b"));
+        assert_eq!(next("b"), None);
+        assert_eq!(next("missing"), None);
+    }
+
     use super::{
         age_label, civil_from_days, fmt_compact, normalize_address_input, valid_thumbnail_url,
     };

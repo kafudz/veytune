@@ -58,9 +58,12 @@ impl VeytuneApp {
             .and_then(|b| b.title.clone())
             .unwrap_or_else(|| current.title.clone());
         let using_dearrow_title = display_title != current.title;
-        let queue: Vec<Video> = self
-            .watch_queue
+        // What plays next comes first, then what came before.
+        let at = self.watch_queue.iter().position(|v| v.id == current.id);
+        let (before, after) = self.watch_queue.split_at(at.unwrap_or(0));
+        let queue: Vec<Video> = after
             .iter()
+            .chain(before)
             .filter(|v| v.id != current.id)
             .cloned()
             .collect();
@@ -549,10 +552,22 @@ impl VeytuneApp {
                 }
             });
         };
+        let mut autoplay_changed = false;
         let mut draw_right = |ui: &mut egui::Ui| {
             ui.vertical(|ui| {
                 // Up-next rail.
-                ui.label(RichText::new("Up next").size(11.5).strong());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Up next").size(11.5).strong());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if toggle_switch(ui, &mut self.settings.autoplay)
+                            .on_hover_text("Continue playing the next video")
+                            .changed()
+                        {
+                            autoplay_changed = true;
+                        }
+                        ui.label(RichText::new("Autoplay").size(10.0));
+                    });
+                });
                 ui.add_space(8.0);
                 // No nested scroll area (same feedback problem as
                 // the comments box): the rail flows in the page scroll.
@@ -832,6 +847,11 @@ impl VeytuneApp {
                 }
             }
         }
+        if autoplay_changed {
+            if let Err(error) = crate::storage::save_settings(&self.settings) {
+                self.error_message = Some(error.to_string());
+            }
+        }
         if let Some(id) = open_id {
             if let Some(next) = queue.iter().find(|v| v.id == id).cloned() {
                 let q = self.watch_queue.clone();
@@ -839,6 +859,34 @@ impl VeytuneApp {
             }
         }
     }
+}
+
+/// An on/off switch, as next to YouTube's "Autoplay".
+fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let size = egui::vec2(30.0, 16.0);
+    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *on, "Autoplay")
+    });
+    let track = if *on {
+        Color32::from_rgb(0xE6, 0x19, 0x19)
+    } else {
+        theme::p().chip
+    };
+    let radius = rect.height() / 2.0;
+    ui.painter().rect_filled(rect, radius, track);
+    let x = if *on {
+        rect.right() - radius
+    } else {
+        rect.left() + radius
+    };
+    ui.painter()
+        .circle_filled(egui::pos2(x, rect.center().y), radius - 2.0, Color32::WHITE);
+    response
 }
 
 /// A scrollable row of chapter buttons under the player; returns the start

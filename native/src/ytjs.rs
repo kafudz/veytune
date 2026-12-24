@@ -191,10 +191,81 @@ export function __veytune_map_post(p, channelId) {
   };
 }
 
+function __vtRuns(t) {
+  if (!t) return "";
+  if (t.simpleText) return t.simpleText;
+  return (t.runs || []).map((r) => r.text || "").join("");
+}
+
+function __vtImage(r) {
+  const list = (r && r.image && r.image.thumbnails) || [];
+  const url = list.length ? list[list.length - 1].url : "";
+  return url.startsWith("//") ? "https:" + url : url;
+}
+
+function __vtRawPost(p, shared, channelId) {
+  const src = shared || p;
+  const att = p.backstageAttachment || {};
+  const many = (att.postMultiImageRenderer && att.postMultiImageRenderer.images) || [];
+  const images = att.backstageImageRenderer ? [att] : many;
+  const own = shared ? [__vtRuns(shared.content), __vtRuns(p.contentText)] : [__vtRuns(p.contentText)];
+  const seconds = __vtAgeText(__vtRuns(src.publishedTimeText));
+  const avatar = __vtImage({ image: src.authorThumbnail });
+  return {
+    post_id: src.postId || "",
+    channel_id: channelId,
+    author: __vtRuns(src.authorText || src.displayName),
+    author_thumbnail: avatar || null,
+    text: own.filter(Boolean).join("\n\n"),
+    published_ms: seconds === null ? null : seconds * 1000,
+    vote_count: __vtCount(__vtRuns(src.voteCount)),
+    image_urls: images.map((i) => __vtImage(i.backstageImageRenderer)).filter(Boolean),
+    poll_options: ((att.pollRenderer && att.pollRenderer.choices) || []).map((c) => __vtRuns(c.text)),
+    video_id: (att.videoRenderer && att.videoRenderer.videoId) || null,
+  };
+}
+
+// Walks a raw /browse response, so it does not depend on which page
+// layout or renderer classes the library knows about.
+export function __veytune_parse_posts(data, channelId) {
+  const out = [];
+  const walk = (node) => {
+    if (!node || typeof node !== "object" || out.length >= 10) return;
+    const shared = node.sharedPostRenderer;
+    const post = node.backstagePostRenderer || node.postRenderer;
+    if (shared) {
+      const orig = shared.originalPost || {};
+      const inner = orig.backstagePostRenderer || orig.postRenderer || {};
+      out.push(__vtRawPost(inner, shared, channelId));
+    } else if (post) {
+      out.push(__vtRawPost(post, null, channelId));
+    } else {
+      Object.values(node).forEach(walk);
+    }
+  };
+  walk(data);
+  return out.filter((p) => p.post_id);
+}
+
 export async function __veytune_posts(channelId) {
   const it = await __vtInit();
+  let direct = null;
+  try {
+    const res = await it.actions.execute("/browse", {
+      browseId: channelId,
+      params: "EgVwb3N0c_IGBAoCSgA%3D",
+      parse: false,
+    });
+    const found = __veytune_parse_posts(res.data, channelId);
+    if (found.length) return found;
+  } catch (error) {
+    direct = error;
+  }
   const channel = await it.getChannel(channelId);
-  if (!channel.has_community) return [];
+  if (!channel.has_community) {
+    if (direct) throw direct;
+    return [];
+  }
   const tab = await channel.getCommunity();
   return Array.from(tab.posts || [])
     .slice(0, 10)
@@ -402,7 +473,7 @@ fn write_bundle(dir: &std::path::Path) -> Result<(), String> {
 #[cfg(feature = "embedded-js")]
 fn ensure_session(slot: &mut Option<Session>) -> Result<&mut Session, String> {
     if slot.is_none() {
-        let dir = storage::private_runtime_dir()
+        let dir = storage::private_scratch_dir()
             .ok_or_else(|| "no private runtime dir for youtubei bundle".to_owned())?;
         write_bundle(&dir)?;
         std::fs::write(dir.join("ytjs-driver.js"), DRIVER)

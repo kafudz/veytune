@@ -46,6 +46,8 @@ pub struct Settings {
     /// UI scale (fonts & interface), applied via egui zoom. 1.0 =
     /// default; clamped to 0.7..=1.6 when applied.
     pub ui_scale: f32,
+    /// Play the next video of the Up next list when one ends.
+    pub autoplay: bool,
     /// Colour theme id (see `theme::THEMES`).
     #[serde(default = "default_theme")]
     pub theme: String,
@@ -71,6 +73,7 @@ impl Default for Settings {
             quality_override: "auto".to_owned(),
             performance: "balanced".to_owned(),
             ui_scale: 1.0,
+            autoplay: true,
             theme: default_theme(),
         }
     }

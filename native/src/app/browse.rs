@@ -51,7 +51,7 @@ impl VeytuneApp {
                     // falling back to the red play badge.
                     if let Some(logo) = &self.header_logo {
                         let (rect, _) =
-                            left.allocate_exact_size(egui::Vec2::splat(26.0), egui::Sense::hover());
+                            left.allocate_exact_size(egui::Vec2::splat(20.0), egui::Sense::hover());
                         left.painter().image(
                             logo.id(),
                             rect,
@@ -76,7 +76,7 @@ impl VeytuneApp {
                         ("tune", Color32::from_rgb(0xE6, 0x19, 0x19)),
                     ] {
                         let format = egui::TextFormat {
-                            font_id: egui::FontId::proportional(15.0),
+                            font_id: egui::FontId::proportional(12.5),
                             color,
                             ..Default::default()
                         };
@@ -810,6 +810,9 @@ impl VeytuneApp {
         }
         self.channel_page = Some((channel_id.clone(), name));
         self.channel_videos.clear();
+        self.channel_shorts = None;
+        self.channel_shorts_receiver = None;
+        self.channel_shorts_tab = false;
         self.current_tab = Tab::Channel;
         if self.avatar_url(&channel_id).is_none() {
             let (sender, receiver) = mpsc::channel();
@@ -875,16 +878,37 @@ impl VeytuneApp {
             ui.label(RichText::new(name.clone()).size(14.0).strong());
         });
         ui.add_space(12.0);
-        if self.channel_receiver.is_some() {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.channel_shorts_tab, false, "Videos");
+            ui.selectable_value(&mut self.channel_shorts_tab, true, "Shorts");
+        });
+        ui.add_space(8.0);
+        if self.channel_shorts_tab
+            && self.channel_shorts.is_none()
+            && self.channel_shorts_receiver.is_none()
+        {
+            self.load_channel_shorts(channel_id.clone());
+        }
+        let (loading, videos) = if self.channel_shorts_tab {
+            (
+                self.channel_shorts.is_none(),
+                self.channel_shorts.clone().unwrap_or_default(),
+            )
+        } else {
+            (self.channel_receiver.is_some(), self.channel_videos.clone())
+        };
+        if loading {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Loading channel videos…");
+                ui.label("Loading…");
             });
-        } else if self.channel_videos.is_empty() {
-            ui.label("No videos found for this channel.");
-        } else if let Some(video) = self.draw_video_grid(ui, &self.channel_videos.clone()) {
-            let queue = self.channel_videos.clone();
-            self.open_watch(video, queue);
+        } else if videos.is_empty() {
+            ui.label("Nothing found here for this channel.");
+        } else {
+            self.queue_thumbnails(ui.ctx(), &videos);
+            if let Some(video) = self.draw_video_grid(ui, &videos) {
+                self.open_watch(video, videos);
+            }
         }
         if back {
             self.current_tab = if self.watch.is_some() {
@@ -903,6 +927,18 @@ impl VeytuneApp {
                 self.subscribe(channel_id.clone(), name.clone());
             }
         }
+    }
+
+    fn load_channel_shorts(&mut self, channel_id: String) {
+        let (sender, receiver) = mpsc::channel();
+        self.channel_shorts_receiver = Some(receiver);
+        let ytdlp = self.ytdlp.clone();
+        self.workers.spawn(move || {
+            let result = ytdlp
+                .channel_shorts(&channel_id, 30)
+                .map_err(|e| e.to_string());
+            let _ = sender.send((channel_id, result));
+        });
     }
 
     /// Community posts from subscribed channels, newest first.

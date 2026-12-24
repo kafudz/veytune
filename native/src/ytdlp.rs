@@ -576,6 +576,23 @@ impl YtDlp {
         Ok(self.flat_list(&url, limit)?.0)
     }
 
+    /// A channel's Shorts; empty for a channel without that tab.
+    pub fn channel_shorts(&self, channel_id: &str, limit: usize) -> Result<Vec<Video>> {
+        if !is_valid_channel_id(channel_id) {
+            bail!("Invalid channel ID");
+        }
+        let url = format!("https://www.youtube.com/channel/{channel_id}/shorts");
+        let mut videos = match self.flat_list(&url, limit.clamp(1, 30)) {
+            Ok((videos, _)) => videos,
+            Err(error) if error.to_string().contains("does not have a shorts tab") => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        for video in &mut videos {
+            video.is_short = true;
+        }
+        Ok(videos)
+    }
+
     /// Flat listing of a YouTube list page, with approximate upload dates.
     fn flat_list(&self, url: &str, limit: usize) -> Result<(Vec<Video>, Option<String>)> {
         let mut args: Vec<String> = [
