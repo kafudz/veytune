@@ -729,10 +729,31 @@ fn ensure_session(slot: &mut Option<Session>) -> Result<&mut Session, String> {
 
 #[cfg(feature = "embedded-js")]
 fn call(session: &mut Session, name: &str, args: JsonValue) -> Result<JsonValue, String> {
-    session
+    let mut value: JsonValue = session
         .runtime
         .call_function(Some(&session.module), name, &args)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    whole_numbers(&mut value);
+    Ok(value)
+}
+
+#[cfg(feature = "embedded-js")]
+/// V8 hands integers above 32 bits (millisecond dates) over as floats,
+/// which serde rejects for integer fields.
+fn whole_numbers(value: &mut JsonValue) {
+    match value {
+        JsonValue::Number(number) if number.is_f64() => {
+            if let Some(float) = number.as_f64() {
+                // Up to 2^53 every whole float is an exact integer.
+                if float.fract() == 0.0 && float.abs() <= 9_007_199_254_740_992.0 {
+                    *value = JsonValue::from(float as i64);
+                }
+            }
+        }
+        JsonValue::Array(items) => items.iter_mut().for_each(whole_numbers),
+        JsonValue::Object(map) => map.values_mut().for_each(whole_numbers),
+        _ => {}
+    }
 }
 
 #[cfg(feature = "embedded-js")]
@@ -1008,6 +1029,23 @@ pub fn run_worker(rx: Receiver<YtJsJob>) {
 
 #[cfg(test)]
 mod tests {
+    /// Runs the real JS engine (no network): post dates must survive the
+    /// trip into Rust.
+    #[cfg(feature = "embedded-js")]
+    #[test]
+    fn a_dated_post_crosses_from_js() {
+        let mut slot = None;
+        let session = ensure_session(&mut slot).unwrap();
+        let data = json!({ "backstagePostRenderer": {
+            "postId": "p1",
+            "publishedTimeText": { "runs": [{ "text": "2 days ago" }] },
+            "voteCount": { "simpleText": "3B" },
+        }});
+        let value = call(session, "__veytune_parse_posts", json!([data, "UCx"])).unwrap();
+        let posts: Vec<CommunityPost> = serde_json::from_value(value).unwrap();
+        assert!(posts[0].published_ms.unwrap() > 1_000_000_000_000);
+    }
+
     #[cfg(feature = "embedded-js")]
     use super::*;
 

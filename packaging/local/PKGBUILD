@@ -4,7 +4,7 @@
 #   cd packaging/local && makepkg -si
 #
 pkgname=veytune-local
-pkgver=0.5.3
+pkgver=0.5.2
 pkgrel=1
 pkgdesc='Native Rust YouTube client powered by yt-dlp and mpv (local build)'
 arch=('x86_64' 'aarch64')
