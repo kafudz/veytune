@@ -88,7 +88,7 @@ Runtime dependencies: `yt-dlp`, `mpv`, `ffmpeg` (recommended for merging streams
 
 ### Arch Linux
 
-Release package (from the `v0.5.2` tag):
+Release package (from the `v0.5.3` tag):
 
 ```sh
 # copy native/PKGBUILD into a clean directory, then:
