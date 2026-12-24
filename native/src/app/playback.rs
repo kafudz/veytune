@@ -145,7 +145,8 @@ impl VeytuneApp {
                 session.ended = false;
                 session.video_w = 0;
                 session.video_h = 0;
-                session.seek_on_load = 0.0;
+                session.seek_on_load = std::mem::take(&mut self.pending_seek);
+                session.chapters.clear();
                 session.handle.set_speed(1.0);
                 session.speed = 1.0;
                 session.last_saved_progress = 0.0;
@@ -291,6 +292,7 @@ impl VeytuneApp {
                             video_h: 0,
                             seek_on_load: self.pending_seek,
                             last_saved_progress: 0.0,
+                            chapters: Vec::new(),
                         });
                         self.pending_seek = 0.0;
                         self.status_message = format!("Playing {} (mpv)", video.title);

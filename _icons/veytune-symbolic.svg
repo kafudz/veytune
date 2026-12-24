@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <g fill="currentColor">
+    <!-- Left Outer Bar -->
+    <rect x="1" y="2" width="2" height="8" rx="1"/>
+    <!-- Left Inner Bar -->
+    <rect x="4" y="4.5" width="2" height="7.5" rx="1"/>
+    <!-- Center Bottom Bar -->
+    <rect x="7" y="7" width="2" height="7" rx="1"/>
+    <!-- Right Inner Bar -->
+    <rect x="10" y="4.5" width="2" height="7.5" rx="1"/>
+    <!-- Right Outer Bar -->
+    <rect x="13" y="2" width="2" height="8" rx="1"/>
+    <!-- Play Triangle in upper V cradle -->
+    <path d="M6.8 2.1 C6.8 1.6 7.4 1.3 7.8 1.6 L10.3 3.2 C10.7 3.4 10.7 4.0 10.3 4.2 L7.8 5.8 C7.4 6.1 6.8 5.8 6.8 5.3 Z"/>
+  </g>
+</svg>

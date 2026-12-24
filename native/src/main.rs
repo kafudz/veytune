@@ -78,9 +78,17 @@ fn main() -> eframe::Result<()> {
     }
 }
 
+fn window_icon() -> eframe::egui::IconData {
+    // Rendered from `_icons/icon.svg`; a bad asset only loses the icon.
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()
+}
+
 fn egui_viewport() -> eframe::egui::ViewportBuilder {
     eframe::egui::ViewportBuilder::default()
         .with_inner_size([1120.0, 760.0])
         .with_min_inner_size([760.0, 520.0])
         .with_title("Veytune")
+        // Matches `veytune.desktop`, so docks show the installed icon.
+        .with_app_id("veytune")
+        .with_icon(window_icon())
 }

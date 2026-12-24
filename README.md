@@ -10,7 +10,7 @@ Veytune is the native rewrite of [FreeTube](https://github.com/FreeTubeApp/FreeT
 
 Modelled on YouTube in the browser, with six themes (Dark, Light, Black, Nord, Dracula, Gruvbox) under **Settings → Appearance**:
 
-- Collapsible sidebar (Home, Music, Gaming, Movies, Subscriptions, Playlists, History, Downloads, Library, Posts, Favorites, Watch Later, Settings), a centered pill search, and multiple windows via the header ⧉ button (each window is a full app instance with its own player)
+- Collapsible sidebar (Home, Music, Gaming, Movies, Subscriptions, Playlists, History, Downloads, Library, Favorites, Watch Later, Settings), a centered pill search, and multiple windows via the header ⧉ button (each window is a full app instance with its own player)
 - Playlists, Library, and Settings use full-width titled cards that follow the window width; Playlists supports create, inline rename, and two-step delete, and Favorites / Watch Later stay pinned to the sidebar as protected built-in playlists
 - Home and Subscriptions as thumbnail card grids with duration badges, channel avatars, and compact view/time meta
 - Search results as wide rows, stacking vertically on narrow windows
@@ -26,6 +26,12 @@ Thumbnails are fetched from allowlisted image hosts (i.ytimg.com, *.googleuserco
 
 Each window is a separate process with its own player. Windows share the settings and library files, so when two save at once the last one wins.
 
+### Home, channels and chapters
+
+- Home has Videos, Shorts, Live and Posts tabs for your subscriptions
+- The sidebar lists subscribed channels with their pictures; a channel page has Subscribe/Unsubscribe under the picture
+- Chapter buttons under the player jump to a chapter
+
 ## Features
 
 - Watch videos without ads, via mpv's yt-dlp hook (H.264-preferred format selection with hardware decode where available, e.g. VA-API/QSV on Intel iGPUs)
@@ -33,7 +39,7 @@ Each window is a separate process with its own player. Windows share the setting
 - Embedded youtubei.js backend by default (browser bundle run in-process via Deno/V8; searches, URL resolution, and comments with automatic yt-dlp fallback, and fetches allowlisted to YouTube hosts); build with `--no-default-features` for a slim yt-dlp-only binary
 - Background downloads with progress and cancellation, plus per-download delete and delete-finished; optional SponsorBlock segment marking (`--sponsorblock-mark`)
 - Subscriptions without an account: subscribe/unsubscribe in-app, a feed view backed by a persistent cache with on-demand refresh (one yt-dlp call per channel), and subscription export/import (OPML, YouTube JSON, CSV, NewPipe JSON, Veytune DB)
-- Profiles (imported, switchable — they filter the feed), playlists (imported plus create/rename/delete, add videos with “+ List”), watch history (recorded locally, including playback position), search history, and community posts from the imported legacy cache
+- Profiles (imported, switchable — they filter the feed), playlists (imported plus create/rename/delete, add videos with “+ List”), watch history (recorded locally, including playback position), search history, and community posts from your subscriptions (fetched live, newest first)
 - Native desktop UI built with `eframe`/`egui`: embedded video surface on X11 with mini-player (PiP), captions/chapters, comments on the Watch page, channel pages, interface/font scale, and multi-window via separate processes
 - Read-only import of all six legacy FreeTube NeDB stores — see [Data and migration](#data-and-migration)
 - No browser cookies are read; yt-dlp is invoked with `--ignore-config` (except SponsorBlock lookup when that opt-in toggle is on)
@@ -67,7 +73,7 @@ Veytune is a staged rewrite and is **not yet at feature parity** with upstream F
 | Family-friendly filter | ❌ |
 | Distraction-free settings | ❌ |
 | Comments | ✅ top comments on Watch page (embedded backend or yt-dlp) |
-| Channel posts | ✅ Posts page from imported legacy cache |
+| Channel posts | ✅ Fetched from subscribed channels, newest first (embedded JS builds) |
 | Captions | ✅ selectable preference (`--sub-lang`); rendering is mpv's |
 | Integrated player with watch progress | ✅ controls + progress; video embedded in-window on X11 |
 

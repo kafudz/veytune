@@ -88,6 +88,10 @@ package() {
 
   install -Dm755 "$binary" "$pkgdir/usr/bin/veytune"
   install -Dm644 "$repo_dir/_icons/icon.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/veytune.svg"
+  if [[ -f $repo_dir/_icons/veytune-symbolic.svg ]]; then
+    install -Dm644 "$repo_dir/_icons/veytune-symbolic.svg" \
+      "$pkgdir/usr/share/icons/hicolor/symbolic/apps/veytune-symbolic.svg"
+  fi
   install -Dm644 "$repo_dir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$native_dir/veytune.desktop" "$pkgdir/usr/share/applications/veytune.desktop"
   install -Dm644 "$native_dir/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"

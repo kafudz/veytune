@@ -23,6 +23,9 @@ pub struct Video {
     /// Listed on the channel's Shorts tab, which carries no upload dates.
     #[serde(default)]
     pub is_short: bool,
+    /// Listed on the channel's Live (streams) tab.
+    #[serde(default)]
+    pub is_stream: bool,
     /// Chapters from a full yt-dlp dump (empty for flat search results).
     #[serde(default)]
     pub chapters: Vec<Chapter>,
@@ -145,6 +148,10 @@ pub struct FeedVideo {
     pub published: Option<i64>,
     #[serde(default)]
     pub duration: Option<f64>,
+    #[serde(default)]
+    pub is_short: bool,
+    #[serde(default)]
+    pub is_stream: bool,
 }
 
 /// Canonical YouTube thumbnail URL for a validated video ID.
@@ -164,6 +171,8 @@ impl From<&Video> for FeedVideo {
             view_count: video.view_count,
             published: video.timestamp.map(|secs| secs.saturating_mul(1000)),
             duration: video.duration,
+            is_short: video.is_short,
+            is_stream: video.is_stream,
         }
     }
 }
@@ -180,6 +189,8 @@ impl From<&FeedVideo> for Video {
             channel_id: Some(feed.author_id.clone()),
             view_count: feed.view_count,
             timestamp: feed.published.map(|ms| ms / 1000),
+            is_short: feed.is_short,
+            is_stream: feed.is_stream,
             ..Video::default()
         }
     }

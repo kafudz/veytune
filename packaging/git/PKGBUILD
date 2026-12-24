@@ -83,6 +83,8 @@ package() {
   install -Dm755 "$srcdir/cargo-target/release/veytune" "$pkgdir/usr/bin/veytune"
   install -Dm644 "$repo/_icons/icon.svg" \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/veytune.svg"
+  install -Dm644 "$repo/_icons/veytune-symbolic.svg" \
+    "$pkgdir/usr/share/icons/hicolor/symbolic/apps/veytune-symbolic.svg"
   install -Dm644 "$repo/native/veytune.desktop" \
     "$pkgdir/usr/share/applications/veytune.desktop"
   install -Dm644 "$repo/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

@@ -248,6 +248,29 @@ pub struct MergeStats {
 }
 
 impl LibraryState {
+    /// Add freshly fetched posts and refresh known ones, newest first. A
+    /// known post keeps its date: the fetched one is only as exact as
+    /// "3 days ago".
+    pub fn merge_posts(&mut self, posts: Vec<CommunityPost>) {
+        for mut post in posts {
+            match self
+                .community_posts
+                .iter_mut()
+                .find(|p| p.post_id == post.post_id)
+            {
+                Some(known) => {
+                    post.published_ms = known.published_ms.or(post.published_ms);
+                    post.author_thumbnail = known.author_thumbnail.take();
+                    *known = post;
+                }
+                None => self.community_posts.push(post),
+            }
+        }
+        self.community_posts
+            .sort_by_key(|p| std::cmp::Reverse(p.published_ms.unwrap_or(0)));
+        self.community_posts.truncate(500);
+    }
+
     pub fn active_profile(&self, active_id: &str) -> Option<&Profile> {
         self.profiles
             .iter()
@@ -437,6 +460,8 @@ impl LibraryState {
             if let Some(existing) = entry.iter_mut().find(|v| v.video_id == video.video_id) {
                 // Take the fresher date: older versions stored the fetch
                 // time here, which left the feed in the wrong order.
+                existing.is_short |= video.is_short;
+                existing.is_stream |= video.is_stream;
                 if video.published.is_some() {
                     existing.published = video.published;
                 }
@@ -582,6 +607,25 @@ mod library_tests {
         let mut next = [v("a", Some(500)), v("s2", None), v("s1", None)];
         date_undated(&first, &mut next, &["s2", "s1"], 900);
         assert_eq!(dates(&next), [Some(500), Some(900), None]);
+    }
+
+    #[test]
+    fn merged_posts_are_newest_first_and_keep_their_date() {
+        let post = |id: &str, at: i64, text: &str| CommunityPost {
+            post_id: id.into(),
+            published_ms: Some(at),
+            text: text.into(),
+            ..Default::default()
+        };
+        let mut library = LibraryState::default();
+        library.merge_posts(vec![post("old", 100, "a")]);
+        library.merge_posts(vec![post("old", 150, "edited"), post("new", 200, "b")]);
+        let got: Vec<_> = library
+            .community_posts
+            .iter()
+            .map(|p| (p.post_id.as_str(), p.published_ms, p.text.as_str()))
+            .collect();
+        assert_eq!(got, [("new", Some(200), "b"), ("old", Some(100), "edited")]);
     }
 
     #[test]

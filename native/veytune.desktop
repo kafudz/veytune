@@ -5,4 +5,5 @@ Exec=veytune
 Terminal=false
 Type=Application
 Icon=veytune
+StartupWMClass=veytune
 Categories=AudioVideo;Video;Player;Network;

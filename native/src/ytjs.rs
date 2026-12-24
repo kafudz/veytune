@@ -10,7 +10,7 @@
 //! Playback and downloads always stay on yt-dlp; PO-token minting is
 //! NOT done here (yt-dlp uses an external Deno/Node runtime for that).
 
-use crate::model::{Comment, Video};
+use crate::model::{Comment, CommunityPost, Video};
 #[cfg(feature = "embedded-js")]
 use crate::storage;
 use crate::ytdlp::YtDlp;
@@ -80,7 +80,7 @@ function __vtAgeText(t) {
     second: 1, sec: 1, minute: 60, min: 60, hour: 3600, h: 3600,
     day: 86400, d: 86400, week: 604800, w: 604800,
     month: 2592000, mo: 2592000, year: 31536000, yr: 31536000,
-  }[m[2].toLowerCase()];
+  }[m[2].toLowerCase().replace(/s$/, "")];
   return mult ? Math.floor(Date.now() / 1000) - Number(m[1]) * mult : null;
 }
 
@@ -166,6 +166,42 @@ export async function __veytune_channel_videos(channelId) {
     .map((v) => (v.type === "LockupView" ? __vtLockup(v, chName, channelId) : __vtVideo(v)));
 }
 
+export function __veytune_map_post(p, channelId) {
+  const post = p.original_post ? p.original_post : p;
+  const text = [p.content && p.content.text, p.original_post && post.content && post.content.text]
+    .filter(Boolean)
+    .join("\n\n");
+  const att = post.attachment || {};
+  const images = att.images ? att.images : att.image ? [att] : [];
+  const urls = images
+    .map((i) => (i.image && i.image[0] && i.image[0].url) || "")
+    .filter(Boolean)
+    .map((u) => (u.startsWith("//") ? "https:" + u : u));
+  const seconds = __vtAgeText(p.published && p.published.text);
+  return {
+    post_id: p.id,
+    channel_id: channelId,
+    author: (p.author && p.author.name) || "",
+    text,
+    published_ms: seconds === null ? null : seconds * 1000,
+    vote_count: __vtCount(p.vote_count),
+    image_urls: urls,
+    poll_options: (att.choices || []).map((c) => (c.text && c.text.text) || ""),
+    video_id: att.type === "Video" ? att.id || att.video_id || null : null,
+  };
+}
+
+export async function __veytune_posts(channelId) {
+  const it = await __vtInit();
+  const channel = await it.getChannel(channelId);
+  if (!channel.has_community) return [];
+  const tab = await channel.getCommunity();
+  return Array.from(tab.posts || [])
+    .slice(0, 10)
+    .map((p) => __veytune_map_post(p, channelId))
+    .filter((p) => p.post_id);
+}
+
 export async function __veytune_comments(videoId) {
   const it = await __vtInit();
   const section = await it.getComments(videoId);
@@ -183,9 +219,16 @@ export async function __veytune_comments(videoId) {
 }
 "#;
 
+pub type PostsReply = (String, Result<Vec<CommunityPost>, String>);
+
 /// Work queued to the embedded-JS worker thread. Replies reuse the
 /// exact channel shapes the app already polls for yt-dlp jobs.
 pub enum YtJsJob {
+    /// Community posts of one channel. There is no yt-dlp fallback.
+    Posts {
+        channel_id: String,
+        reply: Sender<PostsReply>,
+    },
     Search {
         generation: u64,
         query: String,
@@ -419,6 +462,7 @@ fn video_from_json(v: &JsonValue) -> Option<Video> {
     };
     Some(Video {
         is_short: false,
+        is_stream: false,
         id: id.to_owned(),
         title: text("title"),
         url: String::new(),
@@ -502,6 +546,14 @@ pub fn run_worker(rx: Receiver<YtJsJob>) {
     let mut session: Option<Session> = None;
     while let Ok(job) = rx.recv() {
         match job {
+            YtJsJob::Posts { channel_id, reply } => {
+                let result = (|| -> Result<Vec<CommunityPost>, String> {
+                    let session = ensure_session(&mut session)?;
+                    let value = call(session, "__veytune_posts", json!([channel_id]))?;
+                    serde_json::from_value(value).map_err(|e| e.to_string())
+                })();
+                let _ = reply.send((channel_id, result));
+            }
             YtJsJob::Search {
                 generation,
                 query,
@@ -590,6 +642,10 @@ pub fn run_worker(rx: Receiver<YtJsJob>) {
     // Slim build (no embedded JS): every job takes the yt-dlp path.
     while let Ok(job) = rx.recv() {
         match job {
+            YtJsJob::Posts { channel_id, reply } => {
+                let error = "Posts need a build with the embedded-js feature".to_owned();
+                let _ = reply.send((channel_id, Err(error)));
+            }
             YtJsJob::Search {
                 generation,
                 query,

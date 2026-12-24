@@ -212,6 +212,33 @@ impl VeytuneApp {
             }
         }
 
+        if let Some(Ok((channel_id, avatar))) =
+            self.avatar_receiver.as_ref().map(Receiver::try_recv)
+        {
+            self.avatar_receiver = None;
+            if self.set_avatar(&channel_id, avatar) {
+                self.save_library_best_effort();
+            }
+        }
+
+        if let Some(polled) = self.posts_receiver.as_ref().map(Receiver::try_recv) {
+            if !matches!(polled, Err(TryRecvError::Empty)) {
+                self.posts_receiver = None;
+                match polled {
+                    Ok((_, Ok(posts))) if !posts.is_empty() => {
+                        self.library.merge_posts(posts);
+                        self.save_library_best_effort();
+                    }
+                    Ok((id, Err(error))) => {
+                        self.posts_failed += 1;
+                        eprintln!("veytune: posts of {id}: {error}");
+                    }
+                    _ => {}
+                }
+                self.next_posts_job();
+            }
+        }
+
         for kind in [
             CategoryKind::Music,
             CategoryKind::Gaming,
@@ -319,6 +346,9 @@ impl VeytuneApp {
                                 // as ended; the loop guard below keeps
                                 // loop mode playing (mpv restarts and
                                 // clears the flag).
+                                "chapter-list" => {
+                                    session.chapters = chapters_from(&value);
+                                }
                                 "eof-reached" if value.as_bool() == Some(true) => ended = true,
                                 _ => {}
                             }
@@ -404,7 +434,10 @@ impl VeytuneApp {
                 }
                 self.feed_done += 1;
                 match result {
-                    Ok(videos) => {
+                    Ok((videos, avatar)) => {
+                        if self.set_avatar(&channel_id, avatar) {
+                            self.save_library_best_effort();
+                        }
                         let now_ms = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .map(|d| d.as_millis() as i64)
@@ -681,7 +714,7 @@ impl eframe::App for VeytuneApp {
                         Tab::Gaming => self.draw_category(ui, CategoryKind::Gaming),
                         Tab::Movies => self.draw_category(ui, CategoryKind::Movies),
                         Tab::Trending => self.draw_category(ui, CategoryKind::Trending),
-                        Tab::Feed => self.draw_feed(ui),
+                        Tab::Feed | Tab::Shorts | Tab::Live => self.draw_feed(ui, self.current_tab),
                         Tab::Playlists => self.draw_playlists(ui),
                         Tab::History => self.draw_history(ui),
                         Tab::Watch => self.draw_watch(ui),
@@ -771,6 +804,8 @@ impl eframe::App for VeytuneApp {
             || self.import_receiver.is_some()
             || self.screenshot_receiver.is_some()
             || self.feed_receiver.is_some()
+            || self.avatar_receiver.is_some()
+            || self.posts_receiver.is_some()
             || self.downloads.iter().any(|task| !task.finished)
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));

@@ -47,7 +47,7 @@ impl VeytuneApp {
                         toggle_sidebar = true;
                     }
                     left.add_space(4.0);
-                    // Logo: custom gear/play emblem (embedded asset),
+                    // Logo: the Veytune badge (embedded asset),
                     // falling back to the red play badge.
                     if let Some(logo) = &self.header_logo {
                         let (rect, _) =
@@ -68,12 +68,21 @@ impl VeytuneApp {
                                 );
                             });
                     }
-                    left.label(
-                        RichText::new("Veytune")
-                            .size(14.0)
-                            .strong()
-                            .color(theme::p().text),
-                    );
+                    // Two-tone wordmark: "Vey" follows the theme, "tune" is
+                    // the brand red.
+                    let mut wordmark = egui::text::LayoutJob::default();
+                    for (part, color) in [
+                        ("Vey", theme::p().text),
+                        ("tune", Color32::from_rgb(0xE6, 0x19, 0x19)),
+                    ] {
+                        let format = egui::TextFormat {
+                            font_id: egui::FontId::proportional(15.0),
+                            color,
+                            ..Default::default()
+                        };
+                        wordmark.append(part, 0.0, format);
+                    }
+                    left.label(wordmark);
                 }
                 {
                     // Keep the pill clear of the left logo group (~185px)
@@ -187,53 +196,171 @@ impl VeytuneApp {
                     .inner_margin(egui::Margin::symmetric(6, 6)),
             )
             .show(ctx, |ui| {
-                ui.vertical(|ui| {
-                    self.sidebar_item(ui, collapsed, Tab::Search, "⌂", "Home");
-                    self.sidebar_item(ui, collapsed, Tab::Music, "♫", "Music");
-                    self.sidebar_item(ui, collapsed, Tab::Gaming, "🎮", "Gaming");
-                    self.sidebar_item(ui, collapsed, Tab::Movies, "🎬", "Movies");
-                    self.sidebar_item(ui, collapsed, Tab::Trending, "🔥", "Trending");
-                    self.sidebar_item(ui, collapsed, Tab::Feed, "▦", "Subscriptions");
-                    self.sidebar_item(ui, collapsed, Tab::Playlists, "≣", "Playlists");
-                    self.sidebar_item(ui, collapsed, Tab::History, "◷", "History");
-                    self.sidebar_item(ui, collapsed, Tab::Downloads, "↓", "Downloads");
-                    self.sidebar_item(ui, collapsed, Tab::Library, "▤", "Library");
-                    self.sidebar_item(ui, collapsed, Tab::Posts, "✉", "Posts");
-                    self.sidebar_item(ui, collapsed, Tab::Favorites, "♥", "Favorites");
-                    self.sidebar_item(ui, collapsed, Tab::WatchLater, "🕐", "Watch Later");
-                    ui.separator();
-                    self.sidebar_item(ui, collapsed, Tab::Settings, "⚙", "Settings");
-                    if self.player.is_some() {
-                        ui.add_space(4.0);
-                        let (rect, _) = ui.allocate_exact_size(
-                            egui::Vec2::new(ui.available_width(), 12.0),
-                            egui::Sense::hover(),
-                        );
-                        let cx = if collapsed {
-                            rect.center().x
-                        } else {
-                            rect.left() + 18.0
-                        };
-                        ui.painter().circle_filled(
-                            egui::pos2(cx, rect.center().y),
-                            4.5,
-                            theme::p().success,
-                        );
-                    }
-                    if !collapsed {
-                        ui.add_space(10.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "{} subscriptions · {} playlists",
-                                self.library.subscriptions.len(),
-                                self.library.playlists.len()
-                            ))
-                            .size(9.0)
-                            .color(theme::p().text_muted),
-                        );
-                    }
-                });
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        self.sidebar_item(ui, collapsed, Tab::Search, "⌂", "Home");
+                        self.sidebar_item(ui, collapsed, Tab::Feed, "▶", "Videos");
+                        self.sidebar_item(ui, collapsed, Tab::Shorts, "⚡", "Shorts");
+                        self.sidebar_item(ui, collapsed, Tab::Live, "🔴", "Live");
+                        ui.separator();
+                        self.sidebar_item(ui, collapsed, Tab::Music, "♫", "Music");
+                        self.sidebar_item(ui, collapsed, Tab::Gaming, "🎮", "Gaming");
+                        self.sidebar_item(ui, collapsed, Tab::Movies, "🎬", "Movies");
+                        self.sidebar_item(ui, collapsed, Tab::Trending, "🔥", "Trending");
+                        ui.separator();
+                        self.sidebar_item(ui, collapsed, Tab::Playlists, "≣", "Playlists");
+                        self.sidebar_item(ui, collapsed, Tab::History, "◷", "History");
+                        self.sidebar_item(ui, collapsed, Tab::Downloads, "↓", "Downloads");
+                        self.sidebar_item(ui, collapsed, Tab::Library, "▤", "Library");
+                        self.sidebar_item(ui, collapsed, Tab::Favorites, "♥", "Favorites");
+                        self.sidebar_item(ui, collapsed, Tab::WatchLater, "🕐", "Watch Later");
+                        self.sidebar_item(ui, collapsed, Tab::Settings, "⚙", "Settings");
+                        self.sidebar_channels(ui, collapsed);
+                        if self.player.is_some() {
+                            ui.add_space(4.0);
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::Vec2::new(ui.available_width(), 12.0),
+                                egui::Sense::hover(),
+                            );
+                            let cx = if collapsed {
+                                rect.center().x
+                            } else {
+                                rect.left() + 18.0
+                            };
+                            ui.painter().circle_filled(
+                                egui::pos2(cx, rect.center().y),
+                                4.5,
+                                theme::p().success,
+                            );
+                        }
+                        if !collapsed {
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} subscriptions · {} playlists",
+                                    self.library.subscriptions.len(),
+                                    self.library.playlists.len()
+                                ))
+                                .size(9.0)
+                                .color(theme::p().text_muted),
+                            );
+                        }
+                    });
             });
+    }
+
+    /// Subscribed channels with their pictures.
+    fn sidebar_channels(&mut self, ui: &mut egui::Ui, collapsed: bool) {
+        if self.library.subscriptions.is_empty() {
+            return;
+        }
+        ui.separator();
+        if !collapsed {
+            ui.label(RichText::new("Channels").size(10.0).strong());
+        }
+        let mut channels = self.library.subscriptions.clone();
+        channels.sort_by_cached_key(|c| c.name.to_lowercase());
+        let mut open = None;
+        let mut unsubscribe = None;
+        let mut visible = Vec::new();
+        for channel in &channels {
+            let (rect, response) = ui.allocate_exact_size(
+                egui::Vec2::new(ui.available_width(), 28.0),
+                egui::Sense::click(),
+            );
+            if !ui.is_rect_visible(rect) {
+                continue;
+            }
+            let current = self.current_tab == Tab::Channel
+                && self
+                    .channel_page
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &channel.id);
+            if current || response.hovered() {
+                ui.painter()
+                    .rect_filled(rect, egui::CornerRadius::same(3), theme::p().chip);
+            }
+            let left = if collapsed {
+                rect.center().x - 11.0
+            } else {
+                rect.left() + 6.0
+            };
+            let picture = egui::Rect::from_min_size(
+                egui::pos2(left, rect.center().y - 11.0),
+                egui::Vec2::splat(22.0),
+            );
+            let url = self.avatar_url(&channel.id);
+            self.paint_avatar(ui, picture, &channel.id, &channel.name);
+            if let Some(url) = url {
+                visible.push((avatar_key(&channel.id), url));
+            }
+            if !collapsed {
+                ui.painter()
+                    .with_clip_rect(rect.intersect(ui.clip_rect()))
+                    .text(
+                        egui::pos2(picture.right() + 8.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        &channel.name,
+                        egui::FontId::proportional(11.0),
+                        theme::p().text,
+                    );
+            }
+            if response.clicked() {
+                open = Some((channel.id.clone(), channel.name.clone()));
+            }
+            response.on_hover_text(&channel.name).context_menu(|ui| {
+                if ui.button("Unsubscribe").clicked() {
+                    unsubscribe = Some(channel.id.clone());
+                    ui.close_menu();
+                }
+            });
+        }
+        self.request_thumbnails(ui.ctx(), &visible);
+        if let Some((id, name)) = open {
+            self.open_channel(id, name);
+        }
+        if let Some(id) = unsubscribe {
+            if self.library.unsubscribe(&id) {
+                self.save_library_best_effort();
+                self.status_message = "Unsubscribed".to_owned();
+            }
+        }
+    }
+
+    fn avatar_url(&self, channel_id: &str) -> Option<String> {
+        self.channel_avatars.get(channel_id).cloned().or_else(|| {
+            self.library
+                .subscriptions
+                .iter()
+                .find(|c| c.id == channel_id)
+                .and_then(|c| c.thumbnail.clone())
+        })
+    }
+
+    /// The channel picture in a circle, or its initial until one arrives.
+    fn paint_avatar(&self, ui: &egui::Ui, rect: egui::Rect, channel_id: &str, name: &str) {
+        match self.thumbnails.get(&avatar_key(channel_id)) {
+            Some((texture, size)) => {
+                egui::Image::from_texture(egui::load::SizedTexture::new(texture.id(), *size))
+                    .corner_radius(egui::CornerRadius::same((rect.width() / 2.0) as u8))
+                    .paint_at(ui, rect);
+            }
+            None => {
+                ui.painter().circle_filled(
+                    rect.center(),
+                    rect.width() / 2.0,
+                    theme::p().chip_hover,
+                );
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    name.chars().next().unwrap_or('?').to_uppercase(),
+                    egui::FontId::proportional(rect.width() * 0.5),
+                    theme::p().text,
+                );
+            }
+        }
     }
 
     pub(super) fn sidebar_item(
@@ -684,6 +811,16 @@ impl VeytuneApp {
         self.channel_page = Some((channel_id.clone(), name));
         self.channel_videos.clear();
         self.current_tab = Tab::Channel;
+        if self.avatar_url(&channel_id).is_none() {
+            let (sender, receiver) = mpsc::channel();
+            self.avatar_receiver = Some(receiver);
+            let ytdlp = self.ytdlp.clone();
+            let id = channel_id.clone();
+            self.workers.spawn(move || {
+                let avatar = ytdlp.channel_avatar(&id).unwrap_or_default();
+                let _ = sender.send((id, avatar));
+            });
+        }
         let (tx, rx) = mpsc::channel();
         self.channel_receiver = Some(rx);
         if self.settings.ytjs_enabled {
@@ -710,37 +847,33 @@ impl VeytuneApp {
         };
         let mut back = false;
         let mut toggle_subscribe = false;
-        ui.horizontal(|ui| {
-            if ui.small_button("← Back").clicked() {
-                back = true;
-            }
-            draw_avatar(ui, &name, 40.0);
-            ui.add_space(8.0);
-            ui.vertical(|ui| {
-                ui.label(RichText::new(name.clone()).size(14.0).strong());
-                ui.label(
-                    RichText::new(channel_id.clone())
-                        .size(9.0)
-                        .color(theme::p().text_muted),
-                );
-            });
-        });
-        ui.add_space(8.0);
+        if ui.small_button("← Back").clicked() {
+            back = true;
+        }
         let subscribed = self
             .library
             .subscriptions
             .iter()
             .any(|c| c.id == channel_id);
-        if ui
-            .small_button(if subscribed {
-                "Subscribed ✓"
+        if let Some(url) = self.avatar_url(&channel_id) {
+            self.request_thumbnails(ui.ctx(), &[(avatar_key(&channel_id), url)]);
+        }
+        ui.vertical_centered(|ui| {
+            let (picture, _) =
+                ui.allocate_exact_size(egui::Vec2::splat(88.0), egui::Sense::hover());
+            self.paint_avatar(ui, picture, &channel_id, &name);
+            ui.add_space(6.0);
+            let label = if subscribed {
+                "Unsubscribe"
             } else {
                 "Subscribe"
-            })
-            .clicked()
-        {
-            toggle_subscribe = true;
-        }
+            };
+            if ui.button(label).clicked() {
+                toggle_subscribe = true;
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new(name.clone()).size(14.0).strong());
+        });
         ui.add_space(12.0);
         if self.channel_receiver.is_some() {
             ui.horizontal(|ui| {
@@ -772,18 +905,26 @@ impl VeytuneApp {
         }
     }
 
-    /// Community posts from subscribed channels (legacy cache import;
-    /// live fetching is unavailable — YouTube restricts community-tab
-    /// extraction, so this page is cache-backed like the feed).
+    /// Community posts from subscribed channels, newest first.
     pub(super) fn draw_posts(&mut self, ui: &mut egui::Ui) {
+        if !self.posts_requested && !self.library.subscriptions.is_empty() {
+            self.start_posts_refresh();
+        }
         ui.label(RichText::new("Community posts").size(14.0).strong());
-        ui.label(
-            RichText::new(
-                "Latest posts from subscribed channels (imported legacy cache — use Settings → Import legacy to fill this page).",
-            )
-            .size(9.0)
-            .color(theme::p().text_muted),
-        );
+        ui.horizontal(|ui| {
+            let idle = self.posts_receiver.is_none();
+            if ui
+                .add_enabled(idle, egui::Button::new("↻ Refresh posts"))
+                .clicked()
+            {
+                self.start_posts_refresh();
+            }
+            ui.label(
+                RichText::new(&self.posts_status)
+                    .size(9.0)
+                    .color(theme::p().text_muted),
+            );
+        });
         ui.add_space(10.0);
         if self.library.community_posts.is_empty() {
             ui.label("No community posts cached yet.");
@@ -978,6 +1119,42 @@ impl VeytuneApp {
         }
     }
 
+    /// Home: one tab per kind of subscription content.
+    fn draw_home_tabs(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            for (title, tab) in [
+                ("Videos", Tab::Feed),
+                ("Shorts", Tab::Shorts),
+                ("Live", Tab::Live),
+                ("Posts", Tab::Posts),
+            ] {
+                let selected = self.home_tab == tab;
+                let color = if selected {
+                    theme::p().bar
+                } else {
+                    theme::p().text
+                };
+                let fill = if selected {
+                    theme::p().text
+                } else {
+                    theme::p().chip
+                };
+                let button = egui::Button::new(RichText::new(title).size(11.0).color(color))
+                    .fill(fill)
+                    .corner_radius(egui::CornerRadius::same(3))
+                    .min_size(egui::vec2(72.0, 26.0));
+                if ui.add(button).clicked() {
+                    self.home_tab = tab;
+                }
+            }
+        });
+        ui.add_space(12.0);
+        match self.home_tab {
+            Tab::Posts => self.draw_posts(ui),
+            tab => self.draw_feed(ui, tab),
+        }
+    }
+
     pub(super) fn draw_search(&mut self, ui: &mut egui::Ui) {
         if self.busy {
             ui.horizontal(|ui| {
@@ -987,60 +1164,7 @@ impl VeytuneApp {
             ui.add_space(10.0);
         }
         if !self.searched {
-            // Home: topic chips + recommended grid (latest subscription
-            // videos when available — the cache we already maintain).
-            let mut go_feed = false;
-            let mut go_downloads = false;
-            ui.horizontal(|ui| {
-                let chip = |ui: &mut egui::Ui, label: &str, selected: bool| -> bool {
-                    let mut text = RichText::new(label).size(10.0);
-                    if selected {
-                        text = text.color(theme::p().bar);
-                    }
-                    ui.add(
-                        egui::Button::new(text)
-                            .fill(if selected {
-                                theme::p().text
-                            } else {
-                                theme::p().chip
-                            })
-                            .corner_radius(egui::CornerRadius::same(3)),
-                    )
-                    .clicked()
-                };
-                chip(ui, "All", true);
-                if chip(ui, "Subscriptions", false) {
-                    go_feed = true;
-                }
-                if chip(ui, "Downloads", false) {
-                    go_downloads = true;
-                }
-                ui.label(
-                    RichText::new("Latest from your subscriptions")
-                        .size(9.0)
-                        .color(theme::p().text_muted),
-                );
-            });
-            if go_feed {
-                self.current_tab = Tab::Feed;
-                return;
-            }
-            if go_downloads {
-                self.current_tab = Tab::Downloads;
-                return;
-            }
-            ui.add_space(12.0);
-            let snapshot = self.feed_snapshot(24);
-            self.queue_thumbnails(ui.ctx(), &snapshot);
-            if snapshot.is_empty() {
-                ui.label(
-                    RichText::new("Search for videos above, or import your legacy FreeTube data (Settings) to fill Home with your subscriptions.")
-                        .color(theme::p().text_dim)
-                        .size(11.0),
-                );
-            } else if let Some(video) = self.draw_video_grid(ui, &snapshot) {
-                self.open_watch(video, snapshot);
-            }
+            self.draw_home_tabs(ui);
             return;
         }
 
@@ -1145,12 +1269,16 @@ impl VeytuneApp {
         }
     }
 
-    pub(super) fn draw_feed(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn draw_feed(&mut self, ui: &mut egui::Ui, tab: Tab) {
         ui.label(
-            RichText::new("Subscriptions")
-                .size(15.0)
-                .strong()
-                .color(theme::p().text),
+            RichText::new(match tab {
+                Tab::Shorts => "Subscriptions · Shorts",
+                Tab::Live => "Subscriptions · Live",
+                _ => "Subscriptions · Videos",
+            })
+            .size(15.0)
+            .strong()
+            .color(theme::p().text),
         );
         let profile_name = self
             .library
@@ -1194,11 +1322,11 @@ impl VeytuneApp {
         });
         ui.add_space(12.0);
 
-        let snapshot = self.feed_snapshot(60);
+        let snapshot = self.feed_snapshot(tab, 60);
         self.queue_thumbnails(ui.ctx(), &snapshot);
         if snapshot.is_empty() {
             ui.label(
-                RichText::new("No cached feed videos yet. Import legacy FreeTube data (Settings) or press “Refresh feeds”.")
+                RichText::new("Nothing cached here yet. Press “Refresh feeds”, or import legacy FreeTube data (Settings).")
                     .color(theme::p().text_dim),
             );
         } else if let Some(video) = self.draw_video_grid(ui, &snapshot) {

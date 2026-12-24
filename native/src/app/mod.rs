@@ -34,6 +34,8 @@ pub(crate) enum Tab {
     Gaming,
     Movies,
     Trending,
+    Shorts,
+    Live,
     Feed,
     Playlists,
     History,
@@ -56,6 +58,8 @@ impl Tab {
             "gaming" => Tab::Gaming,
             "movies" => Tab::Movies,
             "trending" => Tab::Trending,
+            "shorts" => Tab::Shorts,
+            "live" => Tab::Live,
             "feed" | "subscriptions" => Tab::Feed,
             "playlists" => Tab::Playlists,
             "history" => Tab::History,
@@ -77,6 +81,8 @@ impl Tab {
             Tab::Gaming => "gaming",
             Tab::Movies => "movies",
             Tab::Trending => "trending",
+            Tab::Shorts => "shorts",
+            Tab::Live => "live",
             Tab::Feed => "subscriptions",
             Tab::Playlists => "playlists",
             Tab::History => "history",
@@ -242,7 +248,7 @@ struct DownloadTask {
 type SearchReply = (u64, Result<Vec<Video>, String>);
 
 /// A feed-refresh worker reply: `(generation, channel_id, videos)`.
-type FeedReply = (u64, String, Result<Vec<Video>, String>);
+type FeedReply = (u64, String, Result<(Vec<Video>, Option<String>), String>);
 
 /// One persistent, IPC-controlled mpv process plus its playback state.
 /// The video surface is mpv's own window; transport controls and progress
@@ -335,6 +341,8 @@ struct PlayerSession {
     /// Seek target applied once the (re)loaded file reports a duration.
     seek_on_load: f64,
     last_saved_progress: f64,
+    /// (start seconds, title), as mpv reports them for the loaded file.
+    chapters: Vec<(f64, String)>,
 }
 
 /// Thumbnail hosts we are willing to fetch from (HTTPS only; the fetch
@@ -421,6 +429,30 @@ pub(super) fn age_label(timestamp_secs: i64) -> String {
 }
 
 /// Circular channel avatar placeholder: filled circle + initial letter.
+/// Parse mpv's `chapter-list` property.
+pub(super) fn chapters_from(value: &serde_json::Value) -> Vec<(f64, String)> {
+    let Some(list) = value.as_array() else {
+        return Vec::new();
+    };
+    list.iter()
+        .enumerate()
+        .filter_map(|(index, chapter)| {
+            let start = chapter.get("time")?.as_f64()?;
+            let title = chapter
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .filter(|t| !t.is_empty())
+                .map_or_else(|| format!("Chapter {}", index + 1), str::to_owned);
+            Some((start, title))
+        })
+        .collect()
+}
+
+/// Image-cache key of a channel picture (video IDs cannot contain `:`).
+pub(super) fn avatar_key(channel_id: &str) -> String {
+    format!("avatar:{channel_id}")
+}
+
 pub(super) fn draw_avatar(ui: &mut egui::Ui, name: &str, size: f32) {
     let initial = name.chars().next().unwrap_or('?').to_ascii_uppercase();
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
@@ -703,6 +735,9 @@ pub struct VeytuneApp {
     channel_page: Option<(String, String)>,
     channel_videos: Vec<Video>,
     channel_receiver: Option<ChannelReceiver>,
+    /// Channel pictures learnt this session, by channel ID.
+    channel_avatars: std::collections::HashMap<String, String>,
+    avatar_receiver: Option<Receiver<(String, Option<String>)>>,
     /// Post IDs expanded on the Posts page.
     expanded_posts: std::collections::HashSet<String>,
     /// Decoded thumbnail textures by video ID.
@@ -725,6 +760,15 @@ pub struct VeytuneApp {
     comments_receiver: Receiver<(String, Result<Vec<crate::model::Comment>, String>)>,
     /// Job sender for the embedded-JS (youtubei.js) worker thread.
     ytjs_sender: Sender<crate::ytjs::YtJsJob>,
+    /// Channels still to read in the running posts refresh, one job at a
+    /// time so searches can run in between.
+    posts_queue: std::collections::VecDeque<String>,
+    posts_receiver: Option<Receiver<crate::ytjs::PostsReply>>,
+    posts_requested: bool,
+    /// Which tab of the Home page is showing.
+    home_tab: Tab,
+    posts_failed: usize,
+    posts_status: String,
     comments: Vec<crate::model::Comment>,
     comments_loading: bool,
     comments_for: Option<String>,
@@ -1065,6 +1109,8 @@ impl VeytuneApp {
             channel_page: None,
             channel_videos: Vec::new(),
             channel_receiver: None,
+            channel_avatars: std::collections::HashMap::new(),
+            avatar_receiver: None,
             expanded_posts: std::collections::HashSet::new(),
             thumbnails: std::collections::HashMap::new(),
             thumb_loading: std::collections::HashSet::new(),
@@ -1079,6 +1125,12 @@ impl VeytuneApp {
             comments_sender: comments_tx,
             comments_receiver: comments_rx,
             ytjs_sender: ytjs_tx,
+            posts_queue: std::collections::VecDeque::new(),
+            posts_receiver: None,
+            posts_requested: false,
+            home_tab: Tab::Feed,
+            posts_failed: 0,
+            posts_status: String::new(),
             comments: Vec::new(),
             comments_loading: false,
             comments_for: None,
@@ -1472,6 +1524,36 @@ impl VeytuneApp {
     /// Refresh subscription feeds: one sequential yt-dlp invocation per
     /// subscribed channel on a worker thread, results merged into the
     /// persistent feed cache as they arrive. Cancellable between channels.
+    fn start_posts_refresh(&mut self) {
+        self.posts_requested = true;
+        if self.posts_receiver.is_some() {
+            return;
+        }
+        if !self.settings.ytjs_enabled {
+            self.posts_status = "Turn on the embedded JS backend in Settings to fetch posts".into();
+            return;
+        }
+        self.posts_queue = self.active_channel_ids().into_iter().collect();
+        self.posts_failed = 0;
+        self.next_posts_job();
+    }
+
+    fn next_posts_job(&mut self) {
+        let Some(channel_id) = self.posts_queue.pop_front() else {
+            self.posts_status = match self.posts_failed {
+                0 => String::new(),
+                n => format!("Posts could not be read for {n} channels"),
+            };
+            return;
+        };
+        self.posts_status = format!("Fetching posts… {} left", self.posts_queue.len() + 1);
+        let (reply, receiver) = mpsc::channel();
+        self.posts_receiver = Some(receiver);
+        let _ = self
+            .ytjs_sender
+            .send(crate::ytjs::YtJsJob::Posts { channel_id, reply });
+    }
+
     fn start_feed_refresh(&mut self) {
         if self.feed_receiver.is_some() {
             return;
@@ -1482,6 +1564,7 @@ impl VeytuneApp {
                 Some("Subscribe to channels first (or import legacy data)".to_owned());
             return;
         }
+        self.start_posts_refresh();
         self.feed_generation = self.feed_generation.wrapping_add(1);
         let generation = self.feed_generation;
         self.feed_total = channel_ids.len();
@@ -1522,6 +1605,7 @@ impl VeytuneApp {
                         let result = match invidious {
                             Some(instance) => {
                                 crate::invidious::channel_videos(instance, channel_id, 15)
+                                    .map(|videos| (videos, None))
                             }
                             None => ytdlp.channel_uploads(channel_id),
                         }
@@ -1685,12 +1769,40 @@ impl VeytuneApp {
     }
 
     /// Latest cached feed videos as owned `Video`s (newest first).
-    fn feed_snapshot(&self, limit: usize) -> Vec<Video> {
+    /// Remember a channel's picture; true when a subscription changed.
+    fn set_avatar(&mut self, channel_id: &str, avatar: Option<String>) -> bool {
+        let Some(url) = avatar else {
+            return false;
+        };
+        self.channel_avatars
+            .insert(channel_id.to_owned(), url.clone());
+        match self
+            .library
+            .subscriptions
+            .iter_mut()
+            .find(|c| c.id == channel_id)
+        {
+            Some(channel) if channel.thumbnail.as_deref() != Some(url.as_str()) => {
+                channel.thumbnail = Some(url);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Newest cached uploads of the active profile; `tab` narrows them to
+    /// plain videos, Shorts or streams, and any other page gets all.
+    fn feed_snapshot(&self, tab: Tab, limit: usize) -> Vec<Video> {
         let channel_ids = self.active_channel_ids();
         let mut refs: Vec<&crate::model::FeedVideo> = Vec::new();
         for id in &channel_ids {
             if let Some(videos) = self.library.feed_cache.get(id) {
-                refs.extend(videos.iter());
+                refs.extend(videos.iter().filter(|v| match tab {
+                    Tab::Feed => !v.is_short && !v.is_stream,
+                    Tab::Shorts => v.is_short,
+                    Tab::Live => v.is_stream,
+                    _ => true,
+                }));
             }
         }
         refs.sort_by_key(|v| std::cmp::Reverse(v.published.unwrap_or(0)));
@@ -1704,6 +1816,20 @@ mod tests {
     use super::{
         age_label, civil_from_days, fmt_compact, normalize_address_input, valid_thumbnail_url,
     };
+
+    #[test]
+    fn mpv_chapter_list_parses() {
+        let value = serde_json::json!([
+            {"time": 0.0, "title": "Intro"},
+            {"time": 61.5},
+            {"title": "no start time"}
+        ]);
+        assert_eq!(
+            super::chapters_from(&value),
+            [(0.0, "Intro".to_owned()), (61.5, "Chapter 2".to_owned())]
+        );
+        assert!(super::chapters_from(&serde_json::Value::Null).is_empty());
+    }
 
     #[test]
     fn civil_dates() {

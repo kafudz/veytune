@@ -47,6 +47,36 @@ pub struct YtDlp {
 struct SearchDump {
     #[serde(default)]
     entries: Vec<Option<VideoDump>>,
+    /// Page art of a channel listing: banners and the avatar.
+    #[serde(default)]
+    thumbnails: Vec<PageImage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PageImage {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
+}
+
+/// The channel picture among a listing's images, at a small size.
+fn pick_avatar(images: &[PageImage]) -> Option<String> {
+    let image = images
+        .iter()
+        .find(|i| i.id == "avatar_uncropped")
+        .or_else(|| {
+            images
+                .iter()
+                .find(|i| i.width.is_some() && i.width == i.height)
+        })?;
+    // Google image URLs take the size as a `=s…` suffix.
+    let base = image.url.split('=').next().unwrap_or_default();
+    (!base.is_empty()).then(|| format!("{base}=s176"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -147,6 +177,7 @@ fn entries_to_videos(entries: Vec<Option<VideoDump>>) -> Vec<Video> {
                 view_count: entry.view_count,
                 timestamp: entry.timestamp,
                 is_short: false,
+                is_stream: false,
                 chapters: entry
                     .chapters
                     .unwrap_or_default()
@@ -467,7 +498,7 @@ impl YtDlp {
         let mut last_err = None;
         for url in &urls {
             match self.flat_list(url, per) {
-                Ok(videos) => {
+                Ok((videos, _)) => {
                     for video in videos {
                         if !merged.iter().any(|v| v.id == video.id) {
                             merged.push(video);
@@ -485,7 +516,7 @@ impl YtDlp {
 
     /// What a subscription refresh reads: the newest uploads, plus streams and
     /// Shorts, which YouTube lists on separate tabs.
-    pub fn channel_uploads(&self, channel_id: &str) -> Result<Vec<Video>> {
+    pub fn channel_uploads(&self, channel_id: &str) -> Result<(Vec<Video>, Option<String>)> {
         if !is_valid_channel_id(channel_id) {
             bail!("Invalid channel ID");
         }
@@ -493,34 +524,43 @@ impl YtDlp {
         let tab = |name: &str, limit: usize| {
             match self.flat_list(&format!("{base}/{name}"), limit) {
                 // A channel without that tab is empty, not a failure.
-                Err(error) if error.to_string().contains("does not have a") => Ok(Vec::new()),
+                Err(error) if error.to_string().contains("does not have a") => {
+                    Ok((Vec::new(), None))
+                }
                 other => other,
             }
         };
         // One retry: transient failures were silently dropping channels.
-        let mut videos = tab("videos", 15).or_else(|_| tab("videos", 15))?;
-        match tab("streams", 5) {
-            Ok(streams) => {
-                for stream in streams {
-                    if !videos.iter().any(|v| v.id == stream.id) {
-                        videos.push(stream);
+        let (mut videos, mut avatar) = tab("videos", 15).or_else(|_| tab("videos", 15))?;
+        for (name, is_short) in [("streams", false), ("shorts", true)] {
+            match tab(name, 5) {
+                Ok((entries, image)) => {
+                    avatar = avatar.or(image);
+                    for mut entry in entries {
+                        entry.is_short = is_short;
+                        entry.is_stream = !is_short;
+                        match videos.iter_mut().find(|v| v.id == entry.id) {
+                            Some(listed) => {
+                                listed.is_short |= entry.is_short;
+                                listed.is_stream |= entry.is_stream;
+                            }
+                            None => videos.push(entry),
+                        }
                     }
                 }
+                Err(error) => eprintln!("veytune: {name} of {channel_id}: {error}"),
             }
-            Err(error) => eprintln!("veytune: streams of {channel_id}: {error}"),
         }
-        match tab("shorts", 5) {
-            Ok(shorts) => {
-                for mut short in shorts {
-                    if !videos.iter().any(|v| v.id == short.id) {
-                        short.is_short = true;
-                        videos.push(short);
-                    }
-                }
-            }
-            Err(error) => eprintln!("veytune: shorts of {channel_id}: {error}"),
+        Ok((videos, avatar))
+    }
+
+    /// The channel's picture, for channels a refresh has not covered yet.
+    pub fn channel_avatar(&self, channel_id: &str) -> Result<Option<String>> {
+        if !is_valid_channel_id(channel_id) {
+            bail!("Invalid channel ID");
         }
-        Ok(videos)
+        let url = format!("https://www.youtube.com/channel/{channel_id}/videos");
+        Ok(self.flat_list(&url, 1)?.1)
     }
 
     /// Latest videos from a channel page, via one flat yt-dlp invocation
@@ -533,11 +573,11 @@ impl YtDlp {
         }
         let limit = limit.clamp(1, 30);
         let url = format!("https://www.youtube.com/channel/{channel_id}/videos");
-        self.flat_list(&url, limit)
+        Ok(self.flat_list(&url, limit)?.0)
     }
 
     /// Flat listing of a YouTube list page, with approximate upload dates.
-    fn flat_list(&self, url: &str, limit: usize) -> Result<Vec<Video>> {
+    fn flat_list(&self, url: &str, limit: usize) -> Result<(Vec<Video>, Option<String>)> {
         let mut args: Vec<String> = [
             "--ignore-config",
             "--dump-single-json",
@@ -567,11 +607,12 @@ impl YtDlp {
             );
         }
         if output.stdout.iter().all(u8::is_ascii_whitespace) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
         let dump: SearchDump = serde_json::from_slice(&output.stdout)
             .context("yt-dlp returned invalid JSON for the list")?;
-        Ok(entries_to_videos(dump.entries))
+        let avatar = pick_avatar(&dump.thumbnails);
+        Ok((entries_to_videos(dump.entries), avatar))
     }
 
     pub fn video_info_with_cancel(

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 148 32" width="148" height="32">
+  <defs>
+    <linearGradient id="hb-red" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FF2E2E"/>
+      <stop offset="100%" stop-color="#C40E0E"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Compact Rounded Badge (26x26 centered vertically) -->
+  <rect x="3" y="3" width="26" height="26" rx="6.5" fill="url(#hb-red)"/>
+
+  <!-- Crisp Soundwave V + Play Glyph -->
+  <g fill="#FFFFFF">
+    <rect x="7.2" y="8.2" width="2.4" height="10.5" rx="1.2"/>
+    <rect x="10.8" y="11" width="2.4" height="9.6" rx="1.2"/>
+    <rect x="14.4" y="13.8" width="2.4" height="8.2" rx="1.2"/>
+    <rect x="18" y="11" width="2.4" height="9.6" rx="1.2"/>
+    <rect x="21.6" y="8.2" width="2.4" height="10.5" rx="1.2"/>
+    <path d="M14.3 8.3 C14.3 7.8 14.8 7.5 15.2 7.8 L17.6 9.3 C18.0 9.5 18.0 10.1 17.6 10.3 L15.2 11.8 C14.8 12.1 14.3 11.8 14.3 11.3 Z"/>
+  </g>
+
+  <!-- Clean Sans-Serif Wordmark ("Veytune") -->
+  <text x="37" y="21.8" font-family="Cantarell, Inter, system-ui, -apple-system, sans-serif" font-size="17.5" font-weight="700" letter-spacing="-0.3" fill="currentColor">
+    Vey<tspan fill="#E61919">tune</tspan>
+  </text>
+</svg>

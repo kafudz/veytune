@@ -688,6 +688,8 @@ pub fn import_from(dir: &Path) -> Result<ImportData> {
                     continue;
                 }
                 videos.push(FeedVideo {
+                    is_short: false,
+                    is_stream: false,
                     video_id: video_id.to_owned(),
                     title: str_field(entry, "title").to_owned(),
                     author: str_field(entry, "author").to_owned(),

@@ -76,6 +76,19 @@ impl VeytuneApp {
             .is_some_and(|cid| self.library.subscriptions.iter().any(|c| &c.id == cid));
         let in_watch_later = self.in_watch_later(&current.id);
 
+        // mpv knows the chapters of whatever it plays; the video's own
+        // metadata covers the page before playback starts.
+        let session = self.player.as_ref().filter(|s| s.video_id == current.id);
+        let chapters: Vec<(f64, String)> = match session {
+            Some(s) if !s.chapters.is_empty() => s.chapters.clone(),
+            _ => current
+                .chapters
+                .iter()
+                .map(|c| (c.start, c.title.clone()))
+                .collect(),
+        };
+        let playing_at = session.map(|s| s.position);
+        let mut chapter_pick: Option<f64> = None;
         let mut play = false;
         let mut download = false;
         let mut list = false;
@@ -334,6 +347,10 @@ impl VeytuneApp {
         let mut draw_below = |ui: &mut egui::Ui| {
             ui.vertical(|ui| {
                 ui.set_width(left_w);
+                if !chapters.is_empty() {
+                    ui.add_space(6.0);
+                    chapter_pick = chapter_toolbar(ui, &chapters, playing_at);
+                }
                 ui.add_space(18.0);
                 ui.label(
                     RichText::new(display_title.as_str())
@@ -432,28 +449,13 @@ impl VeytuneApp {
                 });
                 ui.add_space(12.0);
                 // Chapters/captions card (views + URL text removed by request).
-                if !current.chapters.is_empty() || !current.caption_languages.is_empty() {
+                if !current.caption_languages.is_empty() {
                     egui::Frame::default()
                         .fill(theme::p().chip)
                         .corner_radius(egui::CornerRadius::same(3))
                         .inner_margin(egui::Margin::symmetric(12, 10))
                         .show(ui, |ui| {
                             ui.set_width(left_w - 24.0);
-                            if !current.chapters.is_empty() {
-                                ui.add_space(6.0);
-                                ui.label(RichText::new("Chapters").strong().size(10.5));
-                                for ch in &current.chapters {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{}  {}",
-                                            crate::player::format_time(ch.start),
-                                            ch.title
-                                        ))
-                                        .size(10.0)
-                                        .color(theme::p().text),
-                                    );
-                                }
-                            }
                             if !current.caption_languages.is_empty() {
                                 ui.add_space(4.0);
                                 ui.horizontal(|ui| {
@@ -765,6 +767,15 @@ impl VeytuneApp {
         }
 
         self.video_rect = captured_rect;
+        if let Some(start) = chapter_pick {
+            match self.player.as_ref().filter(|s| s.video_id == current.id) {
+                Some(session) => session.handle.seek_absolute(start),
+                None => {
+                    self.pending_seek = start;
+                    self.play_video(&current);
+                }
+            }
+        }
         if let Some(actions) = player_actions.take() {
             self.apply_player_actions(ui.ctx(), actions);
         }
@@ -828,4 +839,38 @@ impl VeytuneApp {
             }
         }
     }
+}
+
+/// A scrollable row of chapter buttons under the player; returns the start
+/// of the one clicked.
+fn chapter_toolbar(
+    ui: &mut egui::Ui,
+    chapters: &[(f64, String)],
+    position: Option<f64>,
+) -> Option<f64> {
+    let active = position.and_then(|at| chapters.iter().rposition(|(start, _)| *start <= at + 0.5));
+    let mut picked = None;
+    egui::ScrollArea::horizontal()
+        .id_salt("chapter-toolbar")
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (index, (start, title)) in chapters.iter().enumerate() {
+                    let selected = active == Some(index);
+                    let (fill, color) = if selected {
+                        (theme::p().text, theme::p().bar)
+                    } else {
+                        (theme::p().chip, theme::p().text)
+                    };
+                    let label = format!("{}  {title}", crate::player::format_time(*start));
+                    let button = egui::Button::new(RichText::new(label).size(10.0).color(color))
+                        .fill(fill)
+                        .wrap_mode(egui::TextWrapMode::Extend);
+                    if ui.add(button).clicked() {
+                        picked = Some(*start);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+        });
+    picked
 }
