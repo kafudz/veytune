@@ -586,6 +586,39 @@ impl VeytuneApp {
             );
         });
 
+        settings_section(ui, "External proxy", |ui| {
+            ui.checkbox(
+                &mut self.settings.proxy_enabled,
+                "Send all traffic through an HTTP proxy",
+            );
+            ui.horizontal(|ui| {
+                ui.label("Proxy:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.proxy_url)
+                        .hint_text("http://127.0.0.1:8118"),
+                );
+            });
+            if self.settings.proxy_enabled {
+                if let Err(error) = crate::proxy::normalize(&self.settings.proxy_url) {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+            }
+            ui.label(
+                RichText::new("HTTP proxies only; SOCKS is not supported. Press Save proxy, then restart Veytune. A password is stored unencrypted in the settings file.")
+                    .size(9.0)
+                    .color(theme::p().text_muted),
+            );
+            if ui.button("Save proxy").clicked() {
+                match storage::save_settings(&self.settings) {
+                    Ok(()) => {
+                        self.status_message = "Saved. Restart Veytune to apply".to_owned();
+                        self.error_message = None;
+                    }
+                    Err(error) => self.error_message = Some(error.to_string()),
+                }
+            }
+        });
+
         settings_section(ui, "Legacy FreeTube data", |ui| {
             ui.label(
                 RichText::new(format!(

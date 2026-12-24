@@ -4,6 +4,7 @@ mod importer;
 mod invidious;
 mod model;
 mod player;
+mod proxy;
 mod storage;
 mod theme;
 mod ytdlp;
@@ -35,6 +36,10 @@ fn main() -> eframe::Result<()> {
             _ => {}
         }
     }
+
+    // Before anything spawns a thread or opens a connection.
+    let settings = storage::load_settings();
+    proxy::apply(settings.proxy_enabled, &settings.proxy_url);
 
     let options = eframe::NativeOptions {
         viewport: egui_viewport(),

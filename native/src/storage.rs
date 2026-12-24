@@ -34,6 +34,9 @@ pub struct Settings {
     /// resolution, and comments instead of yt-dlp. On by default; any
     /// failure falls back to yt-dlp. Playback/downloads always use
     /// yt-dlp. Adds ~62MB to the binary (V8).
+    pub proxy_enabled: bool,
+    /// HTTP proxy for all traffic, read at startup.
+    pub proxy_url: String,
     pub ytjs_enabled: bool,
     /// Refresh subscriptions with the built-in extractor, not yt-dlp.
     pub builtin_refresh: bool,
@@ -70,6 +73,8 @@ impl Default for Settings {
             caption_lang: String::new(),
             dearrow: false,
             invidious_enabled: false,
+            proxy_enabled: false,
+            proxy_url: String::new(),
             ytjs_enabled: true,
             builtin_refresh: false,
             invidious_instance: String::new(),
