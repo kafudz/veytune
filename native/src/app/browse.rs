@@ -3,6 +3,34 @@
 
 use super::*;
 
+const TRENDING_TABS: [(&str, Tab); 4] = [
+    ("Trending", Tab::Trending),
+    ("Music", Tab::Music),
+    ("Gaming", Tab::Gaming),
+    ("Movies", Tab::Movies),
+];
+
+/// A row of buttons choosing which part of a page is shown.
+fn tab_bar(ui: &mut egui::Ui, tabs: &[(&str, Tab)], shown: &mut Tab) {
+    ui.horizontal(|ui| {
+        for &(title, tab) in tabs {
+            let (color, fill) = if *shown == tab {
+                (theme::p().bar, theme::p().text)
+            } else {
+                (theme::p().text, theme::p().chip)
+            };
+            let button = egui::Button::new(RichText::new(title).size(11.0).color(color))
+                .fill(fill)
+                .corner_radius(egui::CornerRadius::same(3))
+                .min_size(egui::vec2(72.0, 26.0));
+            if ui.add(button).clicked() {
+                *shown = tab;
+            }
+        }
+    });
+    ui.add_space(12.0);
+}
+
 impl VeytuneApp {
     pub(super) fn draw_header(&mut self, ctx: &egui::Context) {
         let mut submit = false;
@@ -200,13 +228,6 @@ impl VeytuneApp {
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         self.sidebar_item(ui, collapsed, Tab::Search, "⌂", "Home");
-                        self.sidebar_item(ui, collapsed, Tab::Feed, "▶", "Videos");
-                        self.sidebar_item(ui, collapsed, Tab::Shorts, "⚡", "Shorts");
-                        self.sidebar_item(ui, collapsed, Tab::Live, "🔴", "Live");
-                        ui.separator();
-                        self.sidebar_item(ui, collapsed, Tab::Music, "♫", "Music");
-                        self.sidebar_item(ui, collapsed, Tab::Gaming, "🎮", "Gaming");
-                        self.sidebar_item(ui, collapsed, Tab::Movies, "🎬", "Movies");
                         self.sidebar_item(ui, collapsed, Tab::Trending, "🔥", "Trending");
                         ui.separator();
                         self.sidebar_item(ui, collapsed, Tab::Playlists, "≣", "Playlists");
@@ -371,8 +392,9 @@ impl VeytuneApp {
         icon: &str,
         label: &str,
     ) {
-        let selected =
-            self.current_tab == tab || (tab == Tab::Search && self.current_tab == Tab::Watch);
+        let selected = self.current_tab == tab
+            || (tab == Tab::Search && self.current_tab == Tab::Watch)
+            || (tab == Tab::Trending && TRENDING_TABS.iter().any(|t| t.1 == self.current_tab));
         let fill = if selected {
             theme::p().chip
         } else {
@@ -608,6 +630,20 @@ impl VeytuneApp {
         feed.loading = true;
         feed.tried = true;
         self.status_message = format!("Loading {}…", kind.label());
+    }
+
+    /// The Trending section: one tab per category.
+    pub(super) fn draw_trending_tabs(&mut self, ui: &mut egui::Ui) {
+        let mut shown = self.current_tab;
+        tab_bar(ui, &TRENDING_TABS, &mut shown);
+        self.current_tab = shown;
+        let kind = match shown {
+            Tab::Music => CategoryKind::Music,
+            Tab::Gaming => CategoryKind::Gaming,
+            Tab::Movies => CategoryKind::Movies,
+            _ => CategoryKind::Trending,
+        };
+        self.draw_category(ui, kind);
     }
 
     pub(super) fn draw_category(&mut self, ui: &mut egui::Ui, kind: CategoryKind) {
@@ -1157,34 +1193,13 @@ impl VeytuneApp {
 
     /// Home: one tab per kind of subscription content.
     fn draw_home_tabs(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            for (title, tab) in [
-                ("Videos", Tab::Feed),
-                ("Shorts", Tab::Shorts),
-                ("Live", Tab::Live),
-                ("Posts", Tab::Posts),
-            ] {
-                let selected = self.home_tab == tab;
-                let color = if selected {
-                    theme::p().bar
-                } else {
-                    theme::p().text
-                };
-                let fill = if selected {
-                    theme::p().text
-                } else {
-                    theme::p().chip
-                };
-                let button = egui::Button::new(RichText::new(title).size(11.0).color(color))
-                    .fill(fill)
-                    .corner_radius(egui::CornerRadius::same(3))
-                    .min_size(egui::vec2(72.0, 26.0));
-                if ui.add(button).clicked() {
-                    self.home_tab = tab;
-                }
-            }
-        });
-        ui.add_space(12.0);
+        let tabs = [
+            ("Videos", Tab::Feed),
+            ("Shorts", Tab::Shorts),
+            ("Live", Tab::Live),
+            ("Posts", Tab::Posts),
+        ];
+        tab_bar(ui, &tabs, &mut self.home_tab);
         match self.home_tab {
             Tab::Posts => self.draw_posts(ui),
             tab => self.draw_feed(ui, tab),

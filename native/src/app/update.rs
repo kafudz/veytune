@@ -745,10 +745,9 @@ impl eframe::App for VeytuneApp {
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| match self.current_tab {
                         Tab::Search => self.draw_search(ui),
-                        Tab::Music => self.draw_category(ui, CategoryKind::Music),
-                        Tab::Gaming => self.draw_category(ui, CategoryKind::Gaming),
-                        Tab::Movies => self.draw_category(ui, CategoryKind::Movies),
-                        Tab::Trending => self.draw_category(ui, CategoryKind::Trending),
+                        Tab::Trending | Tab::Music | Tab::Gaming | Tab::Movies => {
+                            self.draw_trending_tabs(ui)
+                        }
                         Tab::Feed | Tab::Shorts | Tab::Live => self.draw_feed(ui, self.current_tab),
                         Tab::Playlists => self.draw_playlists(ui),
                         Tab::History => self.draw_history(ui),

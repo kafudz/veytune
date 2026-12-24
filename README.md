@@ -10,7 +10,7 @@ Veytune is the native rewrite of [FreeTube](https://github.com/FreeTubeApp/FreeT
 
 Modelled on YouTube in the browser, with six themes (Dark, Light, Black, Nord, Dracula, Gruvbox) under **Settings → Appearance**:
 
-- Collapsible sidebar (Home, Music, Gaming, Movies, Subscriptions, Playlists, History, Downloads, Library, Favorites, Watch Later, Settings), a centered pill search, and multiple windows via the header ⧉ button (each window is a full app instance with its own player)
+- Collapsible sidebar (Home, Trending with Music, Gaming and Movies tabs, Playlists, History, Downloads, Library, Favorites, Watch Later, Settings), a centered pill search, and multiple windows via the header ⧉ button (each window is a full app instance with its own player)
 - Playlists, Library, and Settings use full-width titled cards that follow the window width; Playlists supports create, inline rename, and two-step delete, and Favorites / Watch Later stay pinned to the sidebar as protected built-in playlists
 - Home and Subscriptions as thumbnail card grids with duration badges, channel avatars, and compact view/time meta
 - Search results as wide rows, stacking vertically on narrow windows
