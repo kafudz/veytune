@@ -46,10 +46,43 @@ pub struct YtDlp {
 #[derive(Debug, Deserialize)]
 struct SearchDump {
     #[serde(default)]
+    webpage_url: String,
+    #[serde(default)]
     entries: Vec<Option<VideoDump>>,
     /// Page art of a channel listing: banners and the avatar.
     #[serde(default)]
     thumbnails: Vec<PageImage>,
+}
+
+/// Joins the one-JSON-document-per-line output of a multi-tab listing.
+/// The flag says whether the Videos tab was among them.
+fn merge_tabs(stdout: &[u8]) -> (Vec<Video>, Option<String>, bool) {
+    let mut videos: Vec<Video> = Vec::new();
+    let mut avatar = None;
+    let mut has_videos_tab = false;
+    for line in stdout.split(|b| *b == b'\n') {
+        let Ok(dump) = serde_json::from_slice::<SearchDump>(line) else {
+            continue;
+        };
+        let url = dump.webpage_url.trim_end_matches('/');
+        let is_short = url.ends_with("/shorts");
+        let is_stream = url.ends_with("/streams");
+        has_videos_tab |= url.ends_with("/videos");
+        avatar = avatar.or_else(|| pick_avatar(&dump.thumbnails));
+        let limit = if is_short || is_stream { 5 } else { 15 };
+        for mut entry in entries_to_videos(dump.entries).into_iter().take(limit) {
+            entry.is_short = is_short;
+            entry.is_stream = is_stream;
+            match videos.iter_mut().find(|v| v.id == entry.id) {
+                Some(listed) => {
+                    listed.is_short |= is_short;
+                    listed.is_stream |= is_stream;
+                }
+                None => videos.push(entry),
+            }
+        }
+    }
+    (videos, avatar, has_videos_tab)
 }
 
 #[derive(Debug, Deserialize)]
@@ -199,6 +232,23 @@ fn entries_to_videos(entries: Vec<Option<VideoDump>>) -> Vec<Video> {
         .collect()
 }
 
+/// Listings give way to playback and the rest of the desktop.
+fn lower_priority(cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt as _;
+        // SAFETY: `setpriority` is async-signal-safe, as pre_exec requires.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
+}
+
 /// Ask the kernel to kill the child when the spawning thread dies
 /// (Linux `PR_SET_PDEATHSIG`). Covers SIGKILL of veytune, where `on_exit`
 /// never runs and yt-dlp/mpv would otherwise be orphaned. No-op elsewhere.
@@ -280,6 +330,9 @@ impl YtDlp {
     ) -> Result<CapturedOutput> {
         let mut command = Command::new(&self.executable);
         set_pdeathsig(&mut command);
+        if args.iter().any(|a| a == "--flat-playlist") {
+            lower_priority(&mut command);
+        }
         let mut child = command
             .args(args)
             .stdin(Stdio::null())
@@ -520,36 +573,44 @@ impl YtDlp {
         if !is_valid_channel_id(channel_id) {
             bail!("Invalid channel ID");
         }
+        // One process for all three tabs: starting yt-dlp is the costly
+        // part of a refresh, and it used to happen once per tab.
         let base = format!("https://www.youtube.com/channel/{channel_id}");
-        let tab = |name: &str, limit: usize| {
-            match self.flat_list(&format!("{base}/{name}"), limit) {
-                // A channel without that tab is empty, not a failure.
-                Err(error) if error.to_string().contains("does not have a") => {
-                    Ok((Vec::new(), None))
-                }
-                other => other,
-            }
-        };
+        let mut args: Vec<String> = [
+            "--ignore-config",
+            "--dump-single-json",
+            "--flat-playlist",
+            "--skip-download",
+            "--no-warnings",
+            "--no-progress",
+            "--no-colors",
+            "--ignore-errors",
+            "--extractor-args",
+            "youtubetab:approximate_date",
+            "--playlist-end",
+            "15",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        args.extend(["videos", "streams", "shorts"].map(|tab| format!("{base}/{tab}")));
+
         // One retry: transient failures were silently dropping channels.
-        let (mut videos, mut avatar) = tab("videos", 15).or_else(|_| tab("videos", 15))?;
-        for (name, is_short) in [("streams", false), ("shorts", true)] {
-            match tab(name, 5) {
-                Ok((entries, image)) => {
-                    avatar = avatar.or(image);
-                    for mut entry in entries {
-                        entry.is_short = is_short;
-                        entry.is_stream = !is_short;
-                        match videos.iter_mut().find(|v| v.id == entry.id) {
-                            Some(listed) => {
-                                listed.is_short |= entry.is_short;
-                                listed.is_stream |= entry.is_stream;
-                            }
-                            None => videos.push(entry),
-                        }
-                    }
-                }
-                Err(error) => eprintln!("veytune: {name} of {channel_id}: {error}"),
-            }
+        self.list_tabs(&args).or_else(|_| self.list_tabs(&args))
+    }
+
+    fn list_tabs(&self, args: &[String]) -> Result<(Vec<Video>, Option<String>)> {
+        let output = self.run_capture(args, CAPTURE_TIMEOUT)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let (videos, avatar, has_videos_tab) = merge_tabs(&output.stdout);
+        // A channel without that tab is empty, not a failure.
+        if !has_videos_tab
+            && !output.status_success
+            && !stderr.contains("does not have a videos tab")
+        {
+            bail!(
+                "Listing failed: {}",
+                last_line(&stderr).unwrap_or("unknown yt-dlp error")
+            );
         }
         Ok((videos, avatar))
     }
@@ -1016,6 +1077,18 @@ fn parse_progress(line: &str) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_multi_tab_listing_is_merged_and_flagged() {
+        let out = br#"{"webpage_url":"https://www.youtube.com/channel/c/videos","entries":[{"id":"aaaaaaaaaaa","title":"A"},{"id":"bbbbbbbbbbb","title":"B"}]}
+null
+{"webpage_url":"https://www.youtube.com/channel/c/shorts","entries":[{"id":"bbbbbbbbbbb","title":"B"},{"id":"ccccccccccc","title":"C"}]}
+"#;
+        let (videos, _, has_videos_tab) = super::merge_tabs(out);
+        assert!(has_videos_tab);
+        let flags: Vec<bool> = videos.iter().map(|v| v.is_short).collect();
+        assert_eq!(flags, [false, true, true]);
+    }
+
     use super::{
         entries_to_videos, format_selector, is_valid_channel_id, is_valid_video_id, parse_progress,
         player_format, sponsorblock_args, validate_youtube_url,

@@ -542,6 +542,8 @@ impl VeytuneApp {
                     self.feed_status.push_str(&format!(". Failed: {names}"));
                 }
                 self.status_message = self.feed_status.clone();
+                // Posts wait their turn so the two do not add up.
+                self.start_posts_refresh();
             }
         }
 

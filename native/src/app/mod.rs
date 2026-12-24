@@ -1586,7 +1586,6 @@ impl VeytuneApp {
                 Some("Subscribe to channels first (or import legacy data)".to_owned());
             return;
         }
-        self.start_posts_refresh();
         self.feed_generation = self.feed_generation.wrapping_add(1);
         let generation = self.feed_generation;
         self.feed_total = channel_ids.len();
@@ -1604,12 +1603,11 @@ impl VeytuneApp {
             .invidious_enabled
             .then(|| self.settings.invidious_instance.clone());
         self.workers.spawn(move || {
-            // Bounded parallelism (4 workers pulling from a shared index):
-            // 58 sequential yt-dlp calls take ~2 minutes; 4-way concurrent
-            // takes ~30s without hammering YouTube like unbounded fan-out.
+            // Two at a time: each yt-dlp is a Python process, and more of
+            // them made the whole machine busy during a refresh.
             let next = std::sync::atomic::AtomicUsize::new(0);
             std::thread::scope(|scope| {
-                for _ in 0..4 {
+                for _ in 0..2 {
                     let sender = &sender;
                     let next = &next;
                     let cancel = &cancel;
