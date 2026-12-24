@@ -444,7 +444,6 @@ impl YtDlp {
             "--no-warnings",
             "--no-progress",
             "--no-colors",
-            "--no-call-home",
             "--ignore-errors",
             "--playlist-end",
         ]
@@ -664,7 +663,6 @@ impl YtDlp {
             "--no-warnings",
             "--no-progress",
             "--no-colors",
-            "--no-call-home",
             "--ignore-errors",
             "--extractor-args",
             "youtubetab:approximate_date",
@@ -714,7 +712,6 @@ impl YtDlp {
             "--no-warnings",
             "--no-progress",
             "--no-colors",
-            "--no-call-home",
             "--no-playlist",
             url,
         ]
@@ -805,7 +802,6 @@ impl YtDlp {
                 "1",
                 "--no-colors",
                 "--no-warnings",
-                "--no-call-home",
                 "--continue",
                 "--no-overwrites",
                 "--no-playlist",
