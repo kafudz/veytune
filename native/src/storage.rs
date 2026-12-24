@@ -108,7 +108,7 @@ pub(crate) fn private_scratch_dir() -> Option<PathBuf> {
     })
 }
 
-fn private_subdir(base: PathBuf) -> Option<PathBuf> {
+pub(crate) fn private_subdir(base: PathBuf) -> Option<PathBuf> {
     let dir = base.join("veytune");
     #[cfg(unix)]
     {

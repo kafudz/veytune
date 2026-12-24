@@ -28,6 +28,7 @@ Each window is a separate process with its own player. Windows share the setting
 
 ### Home, channels and chapters
 
+- Thumbnails cached on disk for three days, fetched in batches
 - Optional external HTTP proxy for all traffic (Settings, applied at restart)
 - Optional lighter subscription refresh through the built-in youtubei.js (Settings), with yt-dlp as fallback
 - Home has Videos, Shorts, Live and Posts tabs for your subscriptions

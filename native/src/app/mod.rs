@@ -748,6 +748,8 @@ pub struct VeytuneApp {
     expanded_posts: std::collections::HashSet<String>,
     /// Decoded thumbnail textures by video ID.
     thumbnails: std::collections::HashMap<String, (egui::TextureHandle, egui::Vec2)>,
+    /// Where downloaded thumbnails are kept between runs.
+    thumb_dir: PathBuf,
     thumb_loading: std::collections::HashSet<String>,
     thumb_failed: std::collections::HashSet<String>,
     thumb_sender: Sender<(String, Result<egui::ColorImage, String>)>,
@@ -1130,6 +1132,14 @@ impl VeytuneApp {
             avatar_receiver: None,
             expanded_posts: std::collections::HashSet::new(),
             thumbnails: std::collections::HashMap::new(),
+            thumb_dir: {
+                // With no private folder at all, use a path that cannot be
+                // written, never a relative one.
+                let dir = crate::thumbs::cache_dir()
+                    .unwrap_or_else(|| PathBuf::from("/dev/null/veytune"));
+                crate::thumbs::prune(&dir);
+                dir
+            },
             thumb_loading: std::collections::HashSet::new(),
             thumb_failed: std::collections::HashSet::new(),
             thumb_sender: thumb_tx,
@@ -1640,6 +1650,7 @@ impl VeytuneApp {
     /// against allowlisted image hosts — no HTTP stack of our own.
     fn request_thumbnails(&mut self, ctx: &egui::Context, items: &[(String, String)]) {
         const MAX_INFLIGHT: usize = 24;
+        let mut wanted = Vec::new();
         for (video_id, url) in items {
             if self.thumb_loading.len() >= MAX_INFLIGHT {
                 break;
@@ -1656,42 +1667,22 @@ impl VeytuneApp {
                 continue;
             }
             self.thumb_loading.insert(video_id.clone());
+            wanted.push((video_id.clone(), url.clone()));
+        }
+        for batch in wanted.chunks(crate::thumbs::BATCH) {
+            let batch = batch.to_vec();
+            let dir = self.thumb_dir.clone();
             let sender = self.thumb_sender.clone();
-            // Wake egui when the fetch lands: without this the app sleeps
+            // Wake egui when a picture lands: without this the app sleeps
             // between events and completed downloads are never drained.
             let repaint_ctx = ctx.clone();
-            let video_id = video_id.clone();
-            let url = url.clone();
+            // Decoding happens on this worker too: a grid of 20 JPEG
+            // decodes on the UI thread causes visible jank.
             self.workers.spawn(move || {
-                // Decode on this worker thread, not the UI thread: a grid of
-                // 20 JPEG decodes on the UI thread causes visible jank.
-                let result = std::process::Command::new("curl")
-                    .args([
-                        // No -L: a redirect would leave the host allowlist.
-                        "-fsS",
-                        "--proto",
-                        "=https",
-                        "--proto-redir",
-                        "=https",
-                        "--max-time",
-                        "15",
-                        "--max-filesize",
-                        "2097152",
-                        &url,
-                    ])
-                    .stdin(std::process::Stdio::null())
-                    .output()
-                    .map_err(|e| e.to_string())
-                    .and_then(|out| {
-                        if out.status.success() && !out.stdout.is_empty() {
-                            decode_thumbnail(&out.stdout)
-                                .ok_or_else(|| "thumbnail decode failed".to_string())
-                        } else {
-                            Err(format!("curl exited with {}", out.status))
-                        }
-                    });
-                let _ = sender.send((video_id, result));
-                repaint_ctx.request_repaint();
+                crate::thumbs::load(&batch, &dir, "=https", decode_thumbnail, |id, result| {
+                    let _ = sender.send((id, result));
+                    repaint_ctx.request_repaint();
+                });
             });
         }
     }

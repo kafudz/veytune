@@ -7,6 +7,7 @@ mod player;
 mod proxy;
 mod storage;
 mod theme;
+mod thumbs;
 mod ytdlp;
 mod ytjs;
 
