@@ -1,6 +1,6 @@
 pkgbase = veytune
 	pkgdesc = Native Rust YouTube client powered by yt-dlp
-	pkgver = 0.5.2
+	pkgver = 0.5.4
 	pkgrel = 1
 	url = https://github.com/kafudz/veytune
 	arch = x86_64
@@ -30,7 +30,7 @@ pkgbase = veytune
 	options = !strip
 	options = !debug
 	options = !lto
-	source = veytune::git+https://github.com/kafudz/veytune.git#tag=v0.5.2
+	source = veytune::git+https://github.com/kafudz/veytune.git#tag=v0.5.4
 	sha256sums = SKIP
 
 pkgname = veytune

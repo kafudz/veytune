@@ -61,7 +61,7 @@ Veytune is a staged rewrite and is **not yet at feature parity** with upstream F
 | Built-in extractor (youtubei.js) | ✅ embedded youtubei.js (default) with yt-dlp fallback |
 | Invidious API backend | ✅ opt-in per-instance (search + feed) |
 | Subscribe without an account | ✅ + feed refresh |
-| External proxy (e.g. Tor) | ❌ not ported |
+| External proxy (e.g. Tor) | ✅ optional HTTP proxy in Settings (applied at restart) |
 | Local subscriptions/playlists/history search | ✅ imported, created and recorded locally |
 | Profiles | ✅ imported, switchable |
 | Export/import subscriptions | ✅ OPML / YouTube JSON / CSV / NewPipe JSON / Veytune DB (plus legacy NeDB import) |
@@ -91,7 +91,7 @@ Runtime dependencies: `yt-dlp`, `mpv`, `ffmpeg` (recommended for merging streams
 
 ### Arch Linux
 
-Release package (from the `v0.5.2` tag):
+Release package (from the `v0.5.4` tag):
 
 ```sh
 # copy native/PKGBUILD into a clean directory, then:

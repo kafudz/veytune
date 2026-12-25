@@ -4,7 +4,7 @@
 #   cd packaging/git && makepkg -si
 
 pkgname=veytune-git
-pkgver=0.5.2.r0.g0000000
+pkgver=0.5.4.r0.g0000000
 pkgrel=1
 pkgdesc='Native Rust YouTube client powered by yt-dlp and mpv'
 arch=('x86_64' 'aarch64')
