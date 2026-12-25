@@ -227,7 +227,7 @@ impl VeytuneApp {
                         None
                     };
                     if let Some(embed) = &self.embed {
-                        let logical_w = ui.ctx().screen_rect().width();
+                        let logical_w = ui.ctx().content_rect().width();
                         let collapsed_eff = self.sidebar_collapsed || logical_w < 720.0;
                         let sidebar_w = if collapsed_eff {
                             crate::player::SIDEBAR_W_COLLAPSED
@@ -296,7 +296,7 @@ impl VeytuneApp {
                         egui::Rect::from_center_size(rect.center(), egui::Vec2::new(110.0, 38.0));
                     let response = ui.interact(
                         btn_rect,
-                        ui.id().with("watch-play-overlay"),
+                        ui.scope_id().with("watch-play-overlay"),
                         egui::Sense::click(),
                     );
                     let fill = if response.hovered() {
@@ -751,7 +751,7 @@ impl VeytuneApp {
             if playing_this && self.player.is_some() {
                 let pip_active = self.pip;
                 let mut pinned_actions = PlayerActions::default();
-                egui::Area::new(egui::Id::new("pinned-player-controls"))
+                egui::Area::new(egui::Id::unique("pinned-player-controls"))
                     .fixed_pos(strip.min)
                     .order(egui::Order::Foreground)
                     .show(ui.ctx(), |ui| {
@@ -869,9 +869,8 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         *on = !*on;
         response.mark_changed();
     }
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *on, "Autoplay")
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, "Autoplay"));
     let track = if *on {
         Color32::from_rgb(0xE6, 0x19, 0x19)
     } else {

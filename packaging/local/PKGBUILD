@@ -48,5 +48,8 @@ package() {
   install -Dm644 "$repo/native/veytune.desktop" \
     "$pkgdir/usr/share/applications/veytune.desktop"
   install -Dm644 "$repo/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  if [[ -f "$repo/native/assets/fonts/OFL.txt" ]]; then
+    install -Dm644 "$repo/native/assets/fonts/OFL.txt" "$pkgdir/usr/share/licenses/$pkgname/OFL-NotoSansDevanagari.txt"
+  fi
   install -Dm644 "$repo/native/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
 }

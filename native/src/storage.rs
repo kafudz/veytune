@@ -56,6 +56,9 @@ pub struct Settings {
     /// Colour theme id (see `theme::THEMES`).
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Colours of the "custom" theme.
+    #[serde(default)]
+    pub custom_colors: crate::theme::CustomColors,
 }
 
 fn default_max_height() -> u32 {
@@ -83,6 +86,7 @@ impl Default for Settings {
             ui_scale: 1.0,
             autoplay: true,
             theme: default_theme(),
+            custom_colors: Default::default(),
         }
     }
 }

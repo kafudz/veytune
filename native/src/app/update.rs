@@ -212,20 +212,35 @@ impl VeytuneApp {
             }
         }
 
-        if let Some(polled) = self
-            .channel_shorts_receiver
-            .as_ref()
-            .map(Receiver::try_recv)
-        {
+        if let Some((tab, receiver)) = &self.channel_list_receiver {
+            let tab = *tab;
+            let polled = receiver.try_recv();
             if !matches!(polled, Err(TryRecvError::Empty)) {
-                self.channel_shorts_receiver = None;
+                self.channel_list_receiver = None;
                 let shown = self.channel_page.as_ref().map(|(id, _)| id.clone());
                 if let Ok((channel_id, result)) = polled {
                     if shown == Some(channel_id) {
-                        self.channel_shorts = Some(result.unwrap_or_else(|error| {
-                            eprintln!("veytune: channel shorts: {error}");
+                        let videos = result.unwrap_or_else(|error| {
+                            self.error_message = Some(error);
                             Vec::new()
-                        }));
+                        });
+                        if tab == ChannelTab::Live {
+                            self.channel_live = Some(videos);
+                        } else {
+                            self.channel_shorts = Some(videos);
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(polled) = self.channel_posts_receiver.as_ref().map(Receiver::try_recv) {
+            if !matches!(polled, Err(TryRecvError::Empty)) {
+                self.channel_posts_receiver = None;
+                let shown = self.channel_page.as_ref().map(|(id, _)| id.clone());
+                if let Ok((channel_id, result)) = polled {
+                    if shown == Some(channel_id) {
+                        self.channel_posts = Some(result);
                     }
                 }
             }
@@ -609,7 +624,8 @@ impl eframe::App for VeytuneApp {
         self.workers.shutdown(std::time::Duration::from_secs(5));
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
         ctx.set_zoom_factor(self.settings.ui_scale.clamp(0.7, 1.6));
         self.receive_background_events(ctx);
         // Set by a right-click menu during the previous frame.
@@ -657,7 +673,7 @@ impl eframe::App for VeytuneApp {
                         .fill(Color32::BLACK)
                         .inner_margin(egui::Margin::ZERO),
                 )
-                .show(ctx, |ui| {
+                .show(ui, |ui| {
                     let rect = ui.available_rect_before_wrap();
                     let ppi = ui.ctx().pixels_per_point();
                     let x = (rect.left() * ppi).round() as i32;
@@ -704,21 +720,21 @@ impl eframe::App for VeytuneApp {
             self.busy = false;
             self.status_message = "Search cancelled".to_owned();
         }
-        self.draw_header(ctx);
-        self.draw_navigation(ctx);
+        self.draw_header(ui);
+        self.draw_navigation(ui);
 
-        self.draw_player_panel(ctx);
+        self.draw_player_panel(ui);
 
         // Status bar only surfaces errors now (the green playing dot moved
         // into the sidebar under Settings; routine status text is gone).
         if self.error_message.is_some() {
-            egui::TopBottomPanel::bottom("status")
+            egui::Panel::bottom("status")
                 .frame(
                     egui::Frame::default()
                         .fill(theme::p().bar)
                         .inner_margin(egui::Margin::symmetric(14, 5)),
                 )
-                .show(ctx, |ui| {
+                .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("●").color(theme::p().error));
                         if let Some(error) = &self.error_message {
@@ -738,7 +754,7 @@ impl eframe::App for VeytuneApp {
                     .fill(theme::p().panel)
                     .inner_margin(egui::Margin::symmetric(16, 12)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 if self.current_tab == Tab::Watch {
                     // Watch manages its own panes (fixed player,
                     // independently scrolling center column and rail).
@@ -777,7 +793,7 @@ impl eframe::App for VeytuneApp {
         if let Some((msg, at)) = &self.toast {
             if at.elapsed() < std::time::Duration::from_secs(3) {
                 let msg = msg.clone();
-                egui::Area::new(egui::Id::new("toast"))
+                egui::Area::new(egui::Id::unique("toast"))
                     .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -16.0])
                     .order(egui::Order::Foreground)
                     .show(ctx, |ui| {
@@ -845,7 +861,8 @@ impl eframe::App for VeytuneApp {
             || self.feed_receiver.is_some()
             || self.avatar_receiver.is_some()
             || self.posts_receiver.is_some()
-            || self.channel_shorts_receiver.is_some()
+            || self.channel_list_receiver.is_some()
+            || self.channel_posts_receiver.is_some()
             || self.downloads.iter().any(|task| !task.finished)
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));

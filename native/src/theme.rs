@@ -3,8 +3,10 @@
 //! the brand mark) stay fixed.
 
 use eframe::egui::{self, Color32, Stroke};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use serde::{Deserialize, Serialize};
+use std::sync::{PoisonError, RwLock};
 
+#[derive(Clone, Copy)]
 pub struct Palette {
     /// Stable identifier stored in settings.
     pub id: &'static str,
@@ -37,7 +39,7 @@ const fn rgb(hex: u32) -> Color32 {
 }
 
 /// Selectable themes; the first is the default.
-pub static THEMES: [Palette; 6] = [
+pub static THEMES: [Palette; 9] = [
     Palette {
         id: "dark",
         name: "Dark",
@@ -182,18 +184,202 @@ pub static THEMES: [Palette; 6] = [
         success: rgb(0xB8BB26),
         link: rgb(0x83A598),
     },
+    Palette {
+        id: "monokai",
+        name: "Monokai",
+        light: false,
+        bar: rgb(0x1E1F1C),
+        window: rgb(0x272822),
+        panel: rgb(0x272822),
+        extreme: rgb(0x1E1F1C),
+        button: rgb(0x49483E),
+        button_hover: rgb(0x57564A),
+        card: rgb(0x2D2E27),
+        border: rgb(0x49483E),
+        input: rgb(0x1E1F1C),
+        chip: rgb(0x3E3D32),
+        chip_hover: rgb(0x49483E),
+        placeholder: rgb(0x34352E),
+        text: rgb(0xF8F8F2),
+        text_dim: rgb(0xCFCFC2),
+        text_muted: rgb(0xA6A28C),
+        accent: rgb(0x9E1F52),
+        error: rgb(0xFF7A93),
+        success: rgb(0xA6E22E),
+        link: rgb(0x66D9EF),
+    },
+    Palette {
+        id: "catppuccin",
+        name: "Catppuccin",
+        light: false,
+        bar: rgb(0x181825),
+        window: rgb(0x1E1E2E),
+        panel: rgb(0x1E1E2E),
+        extreme: rgb(0x11111B),
+        button: rgb(0x45475A),
+        button_hover: rgb(0x585B70),
+        card: rgb(0x262637),
+        border: rgb(0x45475A),
+        input: rgb(0x181825),
+        chip: rgb(0x313244),
+        chip_hover: rgb(0x45475A),
+        placeholder: rgb(0x2A2A3C),
+        text: rgb(0xCDD6F4),
+        text_dim: rgb(0xBAC2DE),
+        text_muted: rgb(0x9399B2),
+        accent: rgb(0x66479C),
+        error: rgb(0xF38BA8),
+        success: rgb(0xA6E3A1),
+        link: rgb(0x89B4FA),
+    },
+    Palette {
+        id: "vscode",
+        name: "VS Code",
+        light: false,
+        bar: rgb(0x333333),
+        window: rgb(0x1E1E1E),
+        panel: rgb(0x1E1E1E),
+        extreme: rgb(0x181818),
+        button: rgb(0x3C3C3C),
+        button_hover: rgb(0x4A4A4A),
+        card: rgb(0x252526),
+        border: rgb(0x3C3C3C),
+        input: rgb(0x313131),
+        chip: rgb(0x2D2D2D),
+        chip_hover: rgb(0x3C3C3C),
+        placeholder: rgb(0x2A2A2A),
+        text: rgb(0xE4E4E4),
+        text_dim: rgb(0xBBBBBB),
+        text_muted: rgb(0x969696),
+        accent: rgb(0x0A5A8F),
+        error: rgb(0xF48771),
+        success: rgb(0x89D185),
+        link: rgb(0x4FA6FF),
+    },
 ];
 
-static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+/// Stored theme id of the user's own colours.
+pub const CUSTOM_ID: &str = "custom";
 
-/// Index of a theme id; unknown ids fall back to the default.
-fn index_of(id: &str) -> usize {
-    THEMES.iter().position(|t| t.id == id).unwrap_or(0)
+/// The colours the user picks; every other shade is derived from them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomColors {
+    pub background: [u8; 3],
+    pub surface: [u8; 3],
+    pub text: [u8; 3],
+    pub accent: [u8; 3],
+    pub link: [u8; 3],
+}
+
+impl Default for CustomColors {
+    fn default() -> Self {
+        Self::from_palette(&THEMES[0])
+    }
+}
+
+impl CustomColors {
+    /// Start editing from an existing theme.
+    pub fn from_palette(t: &Palette) -> Self {
+        let parts = |c: Color32| [c.r(), c.g(), c.b()];
+        Self {
+            background: parts(t.panel),
+            surface: parts(t.card),
+            text: parts(t.text),
+            accent: parts(t.accent),
+            link: parts(t.link),
+        }
+    }
+
+    pub fn palette(&self) -> Palette {
+        let color = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+        let (bg, surface, text) = (
+            color(self.background),
+            color(self.surface),
+            color(self.text),
+        );
+        let light = luminance(bg) > 0.35;
+        let toward_text = |amount| mix(surface, text, amount);
+        let extreme = if light {
+            mix(bg, text, 0.07)
+        } else {
+            mix(bg, Color32::BLACK, 0.3)
+        };
+        Palette {
+            id: CUSTOM_ID,
+            name: "Custom",
+            light,
+            bar: mix(bg, surface, 0.5),
+            window: bg,
+            panel: bg,
+            extreme,
+            button: toward_text(0.13),
+            button_hover: toward_text(0.21),
+            card: surface,
+            border: toward_text(0.18),
+            input: extreme,
+            chip: toward_text(0.07),
+            chip_hover: toward_text(0.19),
+            placeholder: toward_text(0.05),
+            text,
+            text_dim: mix(text, bg, 0.2),
+            text_muted: mix(text, bg, 0.32),
+            accent: color(self.accent),
+            error: rgb(if light { 0xB3261E } else { 0xFF786E }),
+            success: rgb(if light { 0x1B6E43 } else { 0x64BE87 }),
+            link: color(self.link),
+        }
+    }
+
+    /// Whether some text would be hard to read with these colours.
+    pub fn hard_to_read(&self) -> bool {
+        let t = self.palette();
+        [t.panel, t.card, t.accent]
+            .iter()
+            .any(|bg| contrast(t.text, *bg) < 4.5)
+            || contrast(t.link, t.card) < 3.0
+    }
+}
+
+fn mix(a: Color32, b: Color32, amount: f32) -> Color32 {
+    let blend = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * amount) as u8;
+    Color32::from_rgb(
+        blend(a.r(), b.r()),
+        blend(a.g(), b.g()),
+        blend(a.b(), b.b()),
+    )
+}
+
+fn luminance(c: Color32) -> f32 {
+    let linear = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+}
+
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let (x, y) = (luminance(a) + 0.05, luminance(b) + 0.05);
+    x.max(y) / x.min(y)
+}
+
+static ACTIVE: RwLock<Palette> = RwLock::new(THEMES[0]);
+
+/// The palette for a theme id; unknown ids fall back to the default.
+fn palette_for(id: &str, custom: &CustomColors) -> Palette {
+    if id == CUSTOM_ID {
+        return custom.palette();
+    }
+    *THEMES.iter().find(|t| t.id == id).unwrap_or(&THEMES[0])
 }
 
 /// The active palette.
-pub fn p() -> &'static Palette {
-    &THEMES[ACTIVE.load(Ordering::Relaxed)]
+pub fn p() -> Palette {
+    *ACTIVE.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn visuals(t: &Palette) -> egui::Visuals {
@@ -237,10 +423,9 @@ fn visuals(t: &Palette) -> egui::Visuals {
 }
 
 /// Activate a theme by id (live; safe to call at any time).
-pub fn apply(ctx: &egui::Context, id: &str) {
-    let index = index_of(id);
-    ACTIVE.store(index, Ordering::Relaxed);
-    let t = &THEMES[index];
+pub fn apply(ctx: &egui::Context, id: &str, custom: &CustomColors) {
+    let t = palette_for(id, custom);
+    *ACTIVE.write().unwrap_or_else(PoisonError::into_inner) = t;
     // Pin egui's own dark/light preference so a desktop theme change
     // cannot swap in the other, uncustomised style.
     let base = if t.light {
@@ -249,35 +434,21 @@ pub fn apply(ctx: &egui::Context, id: &str) {
         egui::Theme::Dark
     };
     ctx.set_theme(base);
-    ctx.set_visuals_of(base, visuals(t));
+    ctx.set_visuals_of(base, visuals(&t));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn contrast(a: Color32, b: Color32) -> f32 {
-        let lum = |c: Color32| {
-            let lin = |v: u8| {
-                let v = f32::from(v) / 255.0;
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
-        };
-        let (x, y) = (lum(a) + 0.05, lum(b) + 0.05);
-        x.max(y) / x.min(y)
-    }
-
     #[test]
     fn ids_are_unique_and_unknown_ids_use_the_default() {
         for (i, t) in THEMES.iter().enumerate() {
-            assert_eq!(index_of(t.id), i);
+            assert_eq!(THEMES.iter().position(|o| o.id == t.id), Some(i));
         }
-        assert_eq!(index_of("no-such-theme"), 0);
+        let custom = CustomColors::default();
+        assert_eq!(palette_for("no-such-theme", &custom).id, "dark");
+        assert_eq!(palette_for(CUSTOM_ID, &custom).id, CUSTOM_ID);
     }
 
     #[test]
@@ -298,5 +469,15 @@ mod tests {
                 assert!(got >= min, "{}: {fg:?} on {bg:?} = {got:.2}", t.id);
             }
         }
+    }
+
+    #[test]
+    fn custom_colors_from_any_theme_are_readable() {
+        for t in &THEMES {
+            assert!(!CustomColors::from_palette(t).hard_to_read(), "{}", t.id);
+        }
+        let mut bad = CustomColors::default();
+        bad.text = bad.background;
+        assert!(bad.hard_to_read());
     }
 }

@@ -1,0 +1,408 @@
+//! The pop-up file picker used to export and import subscriptions.
+
+use super::*;
+
+pub(super) enum FileChooserMode {
+    Export(importer::SubscriptionExport),
+    Import,
+}
+
+struct Entry {
+    name: String,
+    path: PathBuf,
+    is_dir: bool,
+    size: u64,
+    modified: Option<i64>,
+}
+
+pub(super) struct FileChooser {
+    mode: FileChooserMode,
+    dir: PathBuf,
+    entries: Vec<Entry>,
+    name_edit: String,
+    selected: Option<PathBuf>,
+    filter: String,
+    show_hidden: bool,
+}
+
+impl FileChooser {
+    fn new(mode: FileChooserMode, dir: PathBuf, name_edit: String) -> Self {
+        let mut chooser = Self {
+            mode,
+            dir: PathBuf::new(),
+            entries: Vec::new(),
+            name_edit,
+            selected: None,
+            filter: String::new(),
+            show_hidden: false,
+        };
+        chooser.go(dir);
+        chooser
+    }
+
+    /// Open a folder. It is read once here, not on every frame.
+    fn go(&mut self, dir: PathBuf) {
+        let importing = matches!(self.mode, FileChooserMode::Import);
+        self.entries = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                // Follows links, so a linked folder can still be opened.
+                let meta = std::fs::metadata(&path).ok()?;
+                if !meta.is_dir() && importing && !importable(&path) {
+                    return None;
+                }
+                Some(Entry {
+                    name: entry.file_name().to_string_lossy().into_owned(),
+                    is_dir: meta.is_dir(),
+                    size: meta.len(),
+                    modified: meta
+                        .modified()
+                        .ok()
+                        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|since| since.as_secs() as i64),
+                    path,
+                })
+            })
+            .collect();
+        self.entries.sort_by_cached_key(|entry| {
+            (!entry.is_dir, entry.name.to_lowercase(), entry.name.clone())
+        });
+        self.dir = dir;
+        self.selected = None;
+        self.filter.clear();
+    }
+
+    /// The file the confirm button would act on.
+    fn target(&self) -> Option<PathBuf> {
+        match self.mode {
+            FileChooserMode::Export(_) => {
+                let name = self.name_edit.trim();
+                (!name.is_empty()).then(|| self.dir.join(name))
+            }
+            FileChooserMode::Import => self.selected.clone(),
+        }
+    }
+}
+
+fn importable(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            ["opml", "xml", "json", "csv", "db"].contains(&ext.to_ascii_lowercase().as_str())
+        })
+}
+
+fn size_label(bytes: u64) -> String {
+    match bytes {
+        0..=1023 => format!("{bytes} B"),
+        1024..=1_048_575 => format!("{:.0} KB", bytes as f64 / 1024.0),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+    }
+}
+
+/// One full-width row of the file list.
+fn file_row(ui: &mut egui::Ui, entry: &Entry, selected: bool) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), egui::Sense::click());
+    let colors = theme::p();
+    let fill = if selected {
+        Some(colors.accent)
+    } else {
+        response.hovered().then_some(colors.chip_hover)
+    };
+    let painter = ui.painter().with_clip_rect(rect);
+    if let Some(fill) = fill {
+        painter.rect_filled(rect, egui::CornerRadius::same(5), fill);
+    }
+    let detail = if entry.is_dir {
+        String::new()
+    } else {
+        let age = entry.modified.map(age_label).unwrap_or_default();
+        format!("{}   {age}", size_label(entry.size))
+    };
+    let text = |x: f32, align, value: &str, size, color| {
+        painter.text(
+            egui::pos2(x, rect.center().y),
+            align,
+            value,
+            egui::FontId::proportional(size),
+            color,
+        )
+    };
+    let dim = if selected {
+        colors.text
+    } else {
+        colors.text_muted
+    };
+    let detail_rect = text(
+        rect.right() - 8.0,
+        egui::Align2::RIGHT_CENTER,
+        &detail,
+        9.5,
+        dim,
+    );
+    let icon = if entry.is_dir { "📁" } else { "📄" };
+    text(
+        rect.left() + 8.0,
+        egui::Align2::LEFT_CENTER,
+        icon,
+        13.0,
+        colors.text,
+    );
+    // Long names are cut where the size column begins.
+    painter
+        .with_clip_rect(egui::Rect::from_min_max(
+            rect.min,
+            egui::pos2(detail_rect.left() - 10.0, rect.bottom()),
+        ))
+        .text(
+            egui::pos2(rect.left() + 30.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            &entry.name,
+            egui::FontId::proportional(11.0),
+            colors.text,
+        );
+    response.on_hover_text(&entry.name)
+}
+
+/// Shortcuts shown beside the list.
+fn places(export_dir: PathBuf) -> Vec<(&'static str, PathBuf)> {
+    [
+        ("🏠 Home", dirs::home_dir()),
+        ("📥 Downloads", dirs::download_dir()),
+        ("📄 Documents", dirs::document_dir()),
+        ("💾 App folder", Some(export_dir)),
+    ]
+    .into_iter()
+    .filter_map(|(label, path)| path.filter(|p| p.is_dir()).map(|p| (label, p)))
+    .collect()
+}
+
+impl VeytuneApp {
+    pub(super) fn open_export_chooser(&mut self, kind: importer::SubscriptionExport) {
+        let date = today_civil_string();
+        let name = match kind {
+            importer::SubscriptionExport::Opml => format!("veytune-subscriptions-{date}.opml"),
+            importer::SubscriptionExport::YoutubeJson => {
+                format!("veytune-subscriptions-{date}.json")
+            }
+            importer::SubscriptionExport::Csv => format!("veytune-subscriptions-{date}.csv"),
+            importer::SubscriptionExport::NewPipeJson => {
+                format!("newpipe-subscriptions-{date}.json")
+            }
+            importer::SubscriptionExport::VeytuneDb => format!("veytune-subscriptions-{date}.db"),
+        };
+        self.file_chooser = Some(FileChooser::new(
+            FileChooserMode::Export(kind),
+            self.export_dir(),
+            name,
+        ));
+    }
+
+    pub(super) fn open_import_chooser(&mut self) {
+        self.file_chooser = Some(FileChooser::new(
+            FileChooserMode::Import,
+            self.export_dir(),
+            String::new(),
+        ));
+    }
+
+    pub(super) fn draw_file_chooser(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.file_chooser.take() else {
+            return;
+        };
+        let colors = theme::p();
+        let screen = ctx.content_rect();
+        let width = (screen.width() - 64.0).clamp(320.0, 620.0);
+        let list_height = (screen.height() - 270.0).clamp(90.0, 300.0);
+        let (title, hint) = match state.mode {
+            FileChooserMode::Export(_) => {
+                ("Export subscriptions", "Choose a folder and a file name.")
+            }
+            FileChooserMode::Import => (
+                "Import subscriptions",
+                "OPML, XML, JSON, CSV and Veytune DB files are listed.",
+            ),
+        };
+        let export_dir = self.export_dir();
+        let mut confirmed = None;
+        let mut cancel = false;
+        let mut go = None;
+
+        let modal = egui::Modal::new(egui::Id::unique("file-chooser"))
+            .frame(
+                egui::Frame::default()
+                    .fill(colors.window)
+                    .stroke(Stroke::new(1.0_f32, colors.border))
+                    .corner_radius(egui::CornerRadius::same(12))
+                    .inner_margin(egui::Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(width);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title).size(15.0).strong());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        cancel |= ui.button("✖").on_hover_text("Close (Esc)").clicked();
+                    });
+                });
+                ui.label(RichText::new(hint).size(9.5).color(colors.text_muted));
+                ui.separator();
+
+                // Path: every part is a button back to that folder.
+                ui.horizontal_wrapped(|ui| {
+                    let mut parts: Vec<&std::path::Path> = state.dir.ancestors().collect();
+                    parts.reverse();
+                    for part in parts {
+                        let label = part
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "/".to_owned());
+                        if ui.small_button(label).clicked() {
+                            go = Some(part.to_path_buf());
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(112.0);
+                        for (label, path) in places(export_dir) {
+                            if ui.selectable_label(state.dir == path, label).clicked() {
+                                go = Some(path);
+                            }
+                        }
+                        ui.add_space(8.0);
+                        if ui
+                            .checkbox(&mut state.show_hidden, "Hidden files")
+                            .changed()
+                        {
+                            state.selected = None;
+                        }
+                    });
+                    ui.vertical(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.filter)
+                                .hint_text("Search this folder")
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.add_space(4.0);
+                        egui::Frame::default()
+                            .fill(colors.card)
+                            .stroke(Stroke::new(1.0_f32, colors.border))
+                            .corner_radius(egui::CornerRadius::same(8))
+                            .inner_margin(egui::Margin::same(6))
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt(("file-list", state.dir.clone()))
+                                    .auto_shrink([false, false])
+                                    .max_height(list_height)
+                                    .show(ui, |ui| {
+                                        let needle = state.filter.to_lowercase();
+                                        let mut shown = 0;
+                                        for entry in &state.entries {
+                                            if (!state.show_hidden && entry.name.starts_with('.'))
+                                                || !entry.name.to_lowercase().contains(&needle)
+                                            {
+                                                continue;
+                                            }
+                                            shown += 1;
+                                            let selected =
+                                                state.selected.as_ref() == Some(&entry.path);
+                                            let row = file_row(ui, entry, selected);
+                                            if entry.is_dir {
+                                                if row.clicked() {
+                                                    go = Some(entry.path.clone());
+                                                }
+                                                continue;
+                                            }
+                                            if row.clicked() {
+                                                state.selected = Some(entry.path.clone());
+                                                state.name_edit.clone_from(&entry.name);
+                                            }
+                                            if row.double_clicked()
+                                                && matches!(state.mode, FileChooserMode::Import)
+                                            {
+                                                confirmed = Some(entry.path.clone());
+                                            }
+                                        }
+                                        if shown == 0 {
+                                            ui.label(
+                                                RichText::new("Nothing to show here.")
+                                                    .color(colors.text_muted),
+                                            );
+                                        }
+                                    });
+                            });
+                    });
+                });
+                ui.add_space(8.0);
+
+                let target = state.target();
+                let replaces = matches!(state.mode, FileChooserMode::Export(_))
+                    && target.as_ref().is_some_and(|p| p.is_file());
+                match state.mode {
+                    FileChooserMode::Export(_) => {
+                        ui.horizontal(|ui| {
+                            ui.label("Save as");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut state.name_edit)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+                        if replaces {
+                            ui.colored_label(colors.error, "A file with this name exists.");
+                        }
+                    }
+                    FileChooserMode::Import => {
+                        let name = state
+                            .selected
+                            .as_ref()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned());
+                        ui.label(
+                            RichText::new(name.unwrap_or_else(|| "No file selected".to_owned()))
+                                .color(colors.text_dim),
+                        );
+                    }
+                }
+                ui.add_space(6.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = match state.mode {
+                        FileChooserMode::Export(_) if replaces => "Replace",
+                        FileChooserMode::Export(_) => "Export",
+                        FileChooserMode::Import => "Import",
+                    };
+                    let primary = egui::Button::new(RichText::new(label).strong())
+                        .fill(colors.accent)
+                        .min_size(Vec2::new(96.0, 28.0));
+                    if ui.add_enabled(target.is_some(), primary).clicked() {
+                        confirmed = target;
+                    }
+                    let other = egui::Button::new("Cancel").min_size(Vec2::new(80.0, 28.0));
+                    cancel |= ui.add(other).clicked();
+                });
+            });
+
+        if cancel || modal.should_close() {
+            return;
+        }
+        if let Some(path) = confirmed {
+            match state.mode {
+                FileChooserMode::Export(kind) => self.export_subscriptions_to(kind, path),
+                FileChooserMode::Import => {
+                    self.subscriptions_import_path_edit = path.display().to_string();
+                    self.import_subscriptions_file();
+                }
+            }
+            return;
+        }
+        if let Some(dir) = go {
+            state.go(dir);
+        }
+        self.file_chooser = Some(state);
+    }
+}

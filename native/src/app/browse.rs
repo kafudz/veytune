@@ -32,19 +32,19 @@ fn tab_bar(ui: &mut egui::Ui, tabs: &[(&str, Tab)], shown: &mut Tab) {
 }
 
 impl VeytuneApp {
-    pub(super) fn draw_header(&mut self, ctx: &egui::Context) {
+    pub(super) fn draw_header(&mut self, ui: &mut egui::Ui) {
         let mut submit = false;
         let mut go_feed = false;
         let mut go_library = false;
         let mut toggle_sidebar = false;
         let mut new_window = false;
-        egui::TopBottomPanel::top("header")
+        egui::Panel::top("header")
             .frame(
                 egui::Frame::default()
                     .fill(theme::p().bar)
                     .inner_margin(egui::Margin::symmetric(10, 3)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 // Absolute slots (left group / centred pill / right group):
                 // the pill is centred on the panel rect itself, so it stays
                 // dead-centre at every window width. Flow-layout slots
@@ -134,8 +134,9 @@ impl VeytuneApp {
                             ui.horizontal(|ui| {
                                 let response = ui.add(
                                     egui::TextEdit::singleline(&mut self.query)
-                                        .frame(false)
+                                        .frame(egui::Frame::NONE)
                                         .hint_text("Search")
+                                        .align(egui::Align2::LEFT_CENTER)
                                         .desired_width((pill_w - 68.0).max(60.0)),
                                 );
                                 if response.lost_focus()
@@ -175,7 +176,7 @@ impl VeytuneApp {
                         go_feed = true;
                     }
                     if right
-                        .add(egui::Button::new("⧉").fill(Color32::TRANSPARENT))
+                        .add(egui::Button::new("🗗").fill(Color32::TRANSPARENT))
                         .on_hover_text("Open new window")
                         .clicked()
                     {
@@ -205,25 +206,25 @@ impl VeytuneApp {
         }
     }
 
-    pub(super) fn draw_navigation(&mut self, ctx: &egui::Context) {
+    pub(super) fn draw_navigation(&mut self, ui: &mut egui::Ui) {
         // Auto-collapse on narrow windows (the manual toggle is honoured
         // again as soon as the window is wide enough).
-        let auto_collapsed = ctx.available_rect().width() < 720.0;
+        let auto_collapsed = ui.available_rect_before_wrap().width() < 720.0;
         let collapsed = self.sidebar_collapsed || auto_collapsed;
         let width = if collapsed {
             crate::player::SIDEBAR_W_COLLAPSED
         } else {
             crate::player::SIDEBAR_W_EXPANDED
         };
-        egui::SidePanel::left("sidebar")
+        egui::Panel::left("sidebar")
             .resizable(false)
-            .exact_width(width)
+            .exact_size(width)
             .frame(
                 egui::Frame::default()
                     .fill(theme::p().bar)
                     .inner_margin(egui::Margin::symmetric(6, 6)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
                     .show(ui, |ui| {
@@ -333,7 +334,7 @@ impl VeytuneApp {
             response.on_hover_text(&channel.name).context_menu(|ui| {
                 if ui.button("Unsubscribe").clicked() {
                     unsubscribe = Some(channel.id.clone());
-                    ui.close_menu();
+                    ui.close();
                 }
             });
         }
@@ -846,9 +847,12 @@ impl VeytuneApp {
         }
         self.channel_page = Some((channel_id.clone(), name));
         self.channel_videos.clear();
+        self.channel_tab = ChannelTab::Videos;
         self.channel_shorts = None;
-        self.channel_shorts_receiver = None;
-        self.channel_shorts_tab = false;
+        self.channel_live = None;
+        self.channel_list_receiver = None;
+        self.channel_posts = None;
+        self.channel_posts_receiver = None;
         self.current_tab = Tab::Channel;
         if self.avatar_url(&channel_id).is_none() {
             let (sender, receiver) = mpsc::channel();
@@ -915,36 +919,19 @@ impl VeytuneApp {
         });
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.channel_shorts_tab, false, "Videos");
-            ui.selectable_value(&mut self.channel_shorts_tab, true, "Shorts");
+            for (tab, label) in [
+                (ChannelTab::Videos, "Videos"),
+                (ChannelTab::Shorts, "Shorts"),
+                (ChannelTab::Live, "Live"),
+                (ChannelTab::Posts, "Posts"),
+            ] {
+                ui.selectable_value(&mut self.channel_tab, tab, label);
+            }
         });
         ui.add_space(8.0);
-        if self.channel_shorts_tab
-            && self.channel_shorts.is_none()
-            && self.channel_shorts_receiver.is_none()
-        {
-            self.load_channel_shorts(channel_id.clone());
-        }
-        let (loading, videos) = if self.channel_shorts_tab {
-            (
-                self.channel_shorts.is_none(),
-                self.channel_shorts.clone().unwrap_or_default(),
-            )
-        } else {
-            (self.channel_receiver.is_some(), self.channel_videos.clone())
-        };
-        if loading {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Loading…");
-            });
-        } else if videos.is_empty() {
-            ui.label("Nothing found here for this channel.");
-        } else {
-            self.queue_thumbnails(ui.ctx(), &videos);
-            if let Some(video) = self.draw_video_grid(ui, &videos) {
-                self.open_watch(video, videos);
-            }
+        match self.channel_tab {
+            ChannelTab::Posts => self.draw_channel_posts(ui, &channel_id),
+            tab => self.draw_channel_videos(ui, &channel_id, tab),
         }
         if back {
             self.current_tab = if self.watch.is_some() {
@@ -965,16 +952,92 @@ impl VeytuneApp {
         }
     }
 
-    fn load_channel_shorts(&mut self, channel_id: String) {
+    fn draw_channel_videos(&mut self, ui: &mut egui::Ui, channel_id: &str, tab: ChannelTab) {
+        let videos = match tab {
+            ChannelTab::Shorts => self.channel_shorts.clone(),
+            ChannelTab::Live => self.channel_live.clone(),
+            _ => self
+                .channel_receiver
+                .is_none()
+                .then(|| self.channel_videos.clone()),
+        };
+        let Some(videos) = videos else {
+            if tab != ChannelTab::Videos && self.channel_list_receiver.is_none() {
+                self.load_channel_list(channel_id.to_owned(), tab);
+            }
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Loading…");
+            });
+            return;
+        };
+        let mut videos = videos;
+        // A channel's own listing does not repeat its name on each entry.
+        if let Some((id, name)) = &self.channel_page {
+            for video in &mut videos {
+                if video.uploader.is_empty() {
+                    video.uploader.clone_from(name);
+                    video.channel_id = Some(id.clone());
+                }
+            }
+        }
+        if videos.is_empty() {
+            ui.label("Nothing found here for this channel.");
+            return;
+        }
+        self.queue_thumbnails(ui.ctx(), &videos);
+        if let Some(video) = self.draw_video_grid(ui, &videos) {
+            self.open_watch(video, videos);
+        }
+    }
+
+    fn load_channel_list(&mut self, channel_id: String, tab: ChannelTab) {
         let (sender, receiver) = mpsc::channel();
-        self.channel_shorts_receiver = Some(receiver);
+        self.channel_list_receiver = Some((tab, receiver));
         let ytdlp = self.ytdlp.clone();
         self.workers.spawn(move || {
-            let result = ytdlp
-                .channel_shorts(&channel_id, 30)
-                .map_err(|e| e.to_string());
+            let result = if tab == ChannelTab::Live {
+                ytdlp.channel_streams(&channel_id, 30)
+            } else {
+                ytdlp.channel_shorts(&channel_id, 30)
+            }
+            .map_err(|e| e.to_string());
             let _ = sender.send((channel_id, result));
         });
+    }
+
+    fn draw_channel_posts(&mut self, ui: &mut egui::Ui, channel_id: &str) {
+        if !self.settings.ytjs_enabled {
+            ui.label("Turn on the embedded JS backend in Settings to see posts.");
+            return;
+        }
+        match self.channel_posts.clone() {
+            None => {
+                if self.channel_posts_receiver.is_none() {
+                    let (reply, receiver) = mpsc::channel();
+                    self.channel_posts_receiver = Some(receiver);
+                    let _ = self.ytjs_sender.send(crate::ytjs::YtJsJob::Posts {
+                        channel_id: channel_id.to_owned(),
+                        reply,
+                    });
+                }
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Loading…");
+                });
+            }
+            Some(Err(error)) => {
+                // The rest of a JavaScript error is a stack trace.
+                ui.colored_label(theme::p().error, error.lines().next().unwrap_or_default());
+                if ui.button("Try again").clicked() {
+                    self.channel_posts = None;
+                }
+            }
+            Some(Ok(posts)) if posts.is_empty() => {
+                ui.label("This channel has no posts.");
+            }
+            Some(Ok(posts)) => self.draw_post_cards(ui, &posts),
+        }
     }
 
     /// Community posts from subscribed channels, newest first.
@@ -1003,8 +1066,12 @@ impl VeytuneApp {
             return;
         }
         let posts = self.library.community_posts.clone();
+        self.draw_post_cards(ui, &posts);
+    }
+
+    fn draw_post_cards(&mut self, ui: &mut egui::Ui, posts: &[crate::model::CommunityPost]) {
         let mut thumb_reqs: Vec<(String, String)> = Vec::new();
-        for post in &posts {
+        for post in posts {
             for (i, url) in post.image_urls.iter().enumerate() {
                 let key = if i == 0 {
                     post.post_id.clone()
@@ -1016,7 +1083,7 @@ impl VeytuneApp {
         }
         self.request_thumbnails(ui.ctx(), &thumb_reqs);
         let mut open_video: Option<Video> = None;
-        for post in &posts {
+        for post in posts {
             let expanded = self.expanded_posts.contains(&post.post_id);
             egui::Frame::default()
                 .fill(theme::p().card)

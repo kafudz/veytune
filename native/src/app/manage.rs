@@ -496,25 +496,7 @@ impl VeytuneApp {
             }
         });
 
-        settings_section(ui, "Appearance", |ui| {
-            let mut picked = None;
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Theme:");
-                for t in &theme::THEMES {
-                    if ui.selectable_label(theme::p().id == t.id, t.name).clicked() {
-                        picked = Some(t.id);
-                    }
-                }
-            });
-            if let Some(id) = picked {
-                theme::apply(ui.ctx(), id);
-                self.settings.theme = id.to_owned();
-                match storage::save_settings(&self.settings) {
-                    Ok(()) => self.notify("Theme changed".to_owned()),
-                    Err(error) => self.error_message = Some(error.to_string()),
-                }
-            }
-        });
+        settings_section(ui, "Appearance", |ui| self.draw_appearance(ui));
 
         settings_section(ui, "Playback", |ui| {
             ui.horizontal(|ui| {
@@ -703,191 +685,70 @@ impl VeytuneApp {
         self.draw_file_chooser(ui.ctx());
     }
 
-    fn open_export_chooser(&mut self, kind: importer::SubscriptionExport) {
-        let date = today_civil_string();
-        let name_edit = match kind {
-            importer::SubscriptionExport::Opml => {
-                format!("veytune-subscriptions-{date}.opml")
-            }
-            importer::SubscriptionExport::YoutubeJson => {
-                format!("veytune-subscriptions-{date}.json")
-            }
-            importer::SubscriptionExport::Csv => {
-                format!("veytune-subscriptions-{date}.csv")
-            }
-            importer::SubscriptionExport::NewPipeJson => {
-                format!("newpipe-subscriptions-{date}.json")
-            }
-            importer::SubscriptionExport::VeytuneDb => {
-                format!("veytune-subscriptions-{date}.db")
-            }
-        };
-        self.file_chooser = Some(FileChooser {
-            mode: FileChooserMode::Export(kind),
-            dir: self.export_dir(),
-            name_edit,
-            selected: None,
-        });
-    }
-
-    fn open_import_chooser(&mut self) {
-        self.file_chooser = Some(FileChooser {
-            mode: FileChooserMode::Import,
-            dir: self.export_dir(),
-            name_edit: String::new(),
-            selected: None,
-        });
-    }
-
-    /// Pop-up directory/file chooser for subscription export/import.
-    fn draw_file_chooser(&mut self, ctx: &egui::Context) {
-        let Some(mut state) = self.file_chooser.take() else {
-            return;
-        };
-        let mut confirm_path: Option<PathBuf> = None;
-        let mut cancel = false;
-        let title = match &state.mode {
-            FileChooserMode::Export(_) => "Export subscriptions",
-            FileChooserMode::Import => "Import subscriptions",
-        };
-        egui::Window::new(title)
-            .collapsible(false)
-            .resizable(false)
-            .fixed_size([560.0, 400.0])
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label(
-                    RichText::new(state.dir.display().to_string())
-                        .size(9.0)
-                        .color(theme::p().text_dim),
-                );
-                ui.separator();
-                let mut nav_dir: Option<PathBuf> = None;
-                let mut double_pick: Option<PathBuf> = None;
-                egui::ScrollArea::vertical()
-                    .id_salt("file-chooser-list")
-                    .auto_shrink([false, false])
-                    .max_height(230.0)
-                    .show(ui, |ui| {
-                        if let Some(parent) = state.dir.parent() {
-                            if ui.selectable_label(false, "..").clicked() {
-                                nav_dir = Some(parent.to_path_buf());
-                            }
-                        }
-                        let mut entries: Vec<(String, PathBuf, bool)> = Vec::new();
-                        if let Ok(read) = std::fs::read_dir(&state.dir) {
-                            for entry in read.flatten() {
-                                let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-                                let visible = is_dir
-                                    || matches!(state.mode, FileChooserMode::Import)
-                                        && entry
-                                            .path()
-                                            .extension()
-                                            .and_then(|e| e.to_str())
-                                            .is_some_and(|ext| {
-                                                ["opml", "xml", "json", "csv", "db"]
-                                                    .contains(&ext.to_ascii_lowercase().as_str())
-                                            });
-                                if visible {
-                                    entries.push((
-                                        entry.file_name().to_string_lossy().into_owned(),
-                                        entry.path(),
-                                        is_dir,
-                                    ));
-                                }
-                            }
-                        }
-                        entries.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-                        for (name, path, is_dir) in &entries {
-                            let selected = state.selected.as_ref() == Some(path);
-                            let label = if *is_dir {
-                                format!("{name}/")
-                            } else {
-                                name.clone()
-                            };
-                            let resp = ui.selectable_label(selected, label);
-                            if resp.clicked() {
-                                if *is_dir {
-                                    nav_dir = Some(path.clone());
-                                } else {
-                                    state.selected = Some(path.clone());
-                                }
-                            }
-                            if resp.double_clicked() {
-                                if *is_dir {
-                                    nav_dir = Some(path.clone());
-                                } else {
-                                    double_pick = Some(path.clone());
-                                }
-                            }
-                        }
-                    });
-                if let Some(dir) = nav_dir {
-                    state.dir = dir;
-                    state.selected = None;
+    fn draw_appearance(&mut self, ui: &mut egui::Ui) {
+        let mut picked = None;
+        let active = theme::p().id;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Theme:");
+            for t in &theme::THEMES {
+                if ui.selectable_label(active == t.id, t.name).clicked() {
+                    picked = Some(t.id);
                 }
-                ui.separator();
-                match &state.mode {
-                    FileChooserMode::Export(_) => {
-                        ui.horizontal(|ui| {
-                            ui.label("File name:");
-                            ui.text_edit_singleline(&mut state.name_edit);
-                        });
-                    }
-                    FileChooserMode::Import => {
-                        ui.label(format!(
-                            "Selected: {}",
-                            state
-                                .selected
-                                .as_ref()
-                                .map(|p| p.display().to_string())
-                                .unwrap_or_else(|| "—".to_owned())
-                        ));
-                    }
+            }
+            if ui
+                .selectable_label(active == theme::CUSTOM_ID, "Custom")
+                .clicked()
+            {
+                picked = Some(theme::CUSTOM_ID);
+            }
+        });
+        let mut changed = false;
+        if let Some(id) = picked {
+            self.settings.theme = id.to_owned();
+            changed = true;
+        }
+        if self.settings.theme == theme::CUSTOM_ID {
+            ui.add_space(6.0);
+            let colors = &mut self.settings.custom_colors;
+            ui.horizontal_wrapped(|ui| {
+                for (label, value) in [
+                    ("Background", &mut colors.background),
+                    ("Cards", &mut colors.surface),
+                    ("Text", &mut colors.text),
+                    ("Accent", &mut colors.accent),
+                    ("Links", &mut colors.link),
+                ] {
+                    changed |= ui.color_edit_button_srgb(value).changed();
+                    ui.label(label);
+                    ui.add_space(8.0);
                 }
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                    let (label, can_confirm) = match &state.mode {
-                        FileChooserMode::Export(_) => {
-                            ("Export", !state.name_edit.trim().is_empty())
-                        }
-                        FileChooserMode::Import => ("Import", state.selected.is_some()),
-                    };
-                    if ui
-                        .add_enabled(can_confirm, egui::Button::new(label))
-                        .clicked()
-                    {
-                        confirm_path = Some(match &state.mode {
-                            FileChooserMode::Export(_) => state.dir.join(state.name_edit.trim()),
-                            FileChooserMode::Import => {
-                                state.selected.clone().expect("can_confirm checked")
-                            }
-                        });
-                    }
-                });
-                if let Some(path) = double_pick {
-                    if matches!(state.mode, FileChooserMode::Import) {
-                        confirm_path = Some(path);
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Start from:");
+                for t in &theme::THEMES {
+                    if ui.small_button(t.name).clicked() {
+                        *colors = theme::CustomColors::from_palette(t);
+                        changed = true;
                     }
                 }
             });
-        if cancel {
-            return;
-        }
-        if let Some(path) = confirm_path {
-            match state.mode {
-                FileChooserMode::Export(kind) => {
-                    self.export_subscriptions_to(kind, path);
-                }
-                FileChooserMode::Import => {
-                    self.subscriptions_import_path_edit = path.display().to_string();
-                    self.import_subscriptions_file();
-                }
+            if colors.hard_to_read() {
+                ui.colored_label(
+                    theme::p().error,
+                    "Some text will be hard to read with these colours.",
+                );
             }
-            return;
         }
-        self.file_chooser = Some(state);
+        if changed {
+            theme::apply(ui.ctx(), &self.settings.theme, &self.settings.custom_colors);
+            self.theme_unsaved = true;
+        }
+        // Dragging in the colour picker changes it every frame; save once.
+        if self.theme_unsaved && !ui.input(|i| i.pointer.any_down()) {
+            self.theme_unsaved = false;
+            if let Err(error) = storage::save_settings(&self.settings) {
+                self.error_message = Some(error.to_string());
+            }
+        }
     }
 }

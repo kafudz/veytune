@@ -8,12 +8,14 @@ use crate::{
 
 mod browse;
 mod downloads;
+mod files;
 mod manage;
 mod playback;
 mod update;
 mod watch;
 use crate::theme;
 use eframe::egui::{self, Align, Color32, Layout, RichText, Stroke, Vec2};
+use files::FileChooser;
 use std::{
     path::PathBuf,
     process::Command,
@@ -96,17 +98,13 @@ impl Tab {
         })
     }
 }
-/// Pop-up file chooser state (Settings subscription export/import).
-enum FileChooserMode {
-    Export(importer::SubscriptionExport),
-    Import,
-}
-
-struct FileChooser {
-    mode: FileChooserMode,
-    dir: PathBuf,
-    name_edit: String,
-    selected: Option<PathBuf>,
+/// Sections of a channel page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChannelTab {
+    Videos,
+    Shorts,
+    Live,
+    Posts,
 }
 
 /// "+ List" playlist picker pop-up state.
@@ -488,7 +486,7 @@ pub(super) fn cover_uv(src_size: egui::Vec2, dst: egui::Rect) -> egui::Rect {
 
 /// Egui temp-data key carrying the arguments of a requested new window.
 fn new_window_request() -> egui::Id {
-    egui::Id::new("veytune-new-window")
+    egui::Id::unique("veytune-new-window")
 }
 
 /// Right-click menu entry that asks for a window started with `args`.
@@ -496,7 +494,7 @@ fn open_in_new_window_item(ui: &mut egui::Ui, args: impl FnOnce() -> Vec<String>
     if ui.button("Open in new window").clicked() {
         let args = args();
         ui.data_mut(|data| data.insert_temp(new_window_request(), args));
-        ui.close_menu();
+        ui.close();
     }
 }
 
@@ -509,7 +507,7 @@ pub(super) fn video_context_menu(response: &egui::Response, video: &Video) {
         });
         if ui.button("Copy link").clicked() {
             ui.ctx().copy_text(video.display_url());
-            ui.close_menu();
+            ui.close();
         }
     });
 }
@@ -738,9 +736,13 @@ pub struct VeytuneApp {
     channel_videos: Vec<Video>,
     channel_receiver: Option<ChannelReceiver>,
     /// The channel page's Shorts, fetched when that tab is first opened.
+    channel_tab: ChannelTab,
+    /// Shorts and streams of the open channel, loaded when first shown.
     channel_shorts: Option<Vec<Video>>,
-    channel_shorts_receiver: Option<ChannelReceiver>,
-    channel_shorts_tab: bool,
+    channel_live: Option<Vec<Video>>,
+    channel_list_receiver: Option<(ChannelTab, ChannelReceiver)>,
+    channel_posts: Option<Result<Vec<crate::model::CommunityPost>, String>>,
+    channel_posts_receiver: Option<Receiver<crate::ytjs::PostsReply>>,
     /// Channel pictures learnt this session, by channel ID.
     channel_avatars: std::collections::HashMap<String, String>,
     avatar_receiver: Option<Receiver<(String, Option<String>)>>,
@@ -750,6 +752,8 @@ pub struct VeytuneApp {
     thumbnails: std::collections::HashMap<String, (egui::TextureHandle, egui::Vec2)>,
     /// Where downloaded thumbnails are kept between runs.
     thumb_dir: PathBuf,
+    /// A theme change not yet written to the settings file.
+    theme_unsaved: bool,
     thumb_loading: std::collections::HashSet<String>,
     thumb_failed: std::collections::HashSet<String>,
     thumb_sender: Sender<(String, Result<egui::ColorImage, String>)>,
@@ -923,7 +927,7 @@ impl VeytuneApp {
         // Compact theme: dense spacing, small radii, thin scrollbars.
         // Colours come from the saved theme (see `theme`).
         let settings = storage::load_settings();
-        theme::apply(&cc.egui_ctx, &settings.theme);
+        theme::apply(&cc.egui_ctx, &settings.theme, &settings.custom_colors);
         // Default font: Noto Sans (noto-fonts package) when present,
         // first in the proportional family; DejaVu remains as fallback
         // for icon glyphs (⌂ ▦ ♫ …) Noto may lack. Silently skipped
@@ -996,6 +1000,13 @@ impl VeytuneApp {
                 ],
             );
             let _ = (noto_bold, noto_cjk_bold, dejavu_bold);
+            // Bundled so Hindi works without any system font (OFL).
+            fonts.font_data.insert(
+                "noto-devanagari".into(),
+                std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+                    "../../assets/fonts/NotoSansDevanagari-Regular.ttf"
+                ))),
+            );
             let family = fonts
                 .families
                 .entry(egui::FontFamily::Proportional)
@@ -1011,6 +1022,14 @@ impl VeytuneApp {
             }
             if dejavu_bold {
                 family.push("dejavu-bold".into());
+            }
+            // Last, so it only supplies what the others lack.
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts
+                    .families
+                    .entry(family)
+                    .or_default()
+                    .push("noto-devanagari".into());
             }
             if noto_mono {
                 fonts
@@ -1125,9 +1144,12 @@ impl VeytuneApp {
             channel_page: None,
             channel_videos: Vec::new(),
             channel_receiver: None,
+            channel_tab: ChannelTab::Videos,
             channel_shorts: None,
-            channel_shorts_receiver: None,
-            channel_shorts_tab: false,
+            channel_live: None,
+            channel_list_receiver: None,
+            channel_posts: None,
+            channel_posts_receiver: None,
             channel_avatars: std::collections::HashMap::new(),
             avatar_receiver: None,
             expanded_posts: std::collections::HashSet::new(),
@@ -1140,6 +1162,7 @@ impl VeytuneApp {
                 crate::thumbs::prune(&dir);
                 dir
             },
+            theme_unsaved: false,
             thumb_loading: std::collections::HashSet::new(),
             thumb_failed: std::collections::HashSet::new(),
             thumb_sender: thumb_tx,
@@ -1694,7 +1717,8 @@ impl VeytuneApp {
             arrived = true;
             match result {
                 Ok(image) => {
-                    let size = egui::Vec2::new(image.size[0] as f32, image.size[1] as f32);
+                    let size =
+                        egui::Vec2::new(image.resolution()[0] as f32, image.resolution()[1] as f32);
                     let texture = ctx.load_texture(
                         format!("thumb-{video_id}"),
                         image,
@@ -1937,7 +1961,7 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         let decoded = decode_thumbnail(&png).expect("png should decode");
-        assert_eq!(decoded.size, [2, 2]);
+        assert_eq!(decoded.resolution(), [2, 2]);
         assert!(decode_thumbnail(b"not an image").is_none());
     }
 

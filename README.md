@@ -8,7 +8,7 @@ Veytune is the native rewrite of [FreeTube](https://github.com/FreeTubeApp/FreeT
 
 ## Interface
 
-Modelled on YouTube in the browser, with six themes (Dark, Light, Black, Nord, Dracula, Gruvbox) under **Settings → Appearance**:
+Modelled on YouTube in the browser, with nine themes (Dark, Light, Black, Nord, Dracula, Gruvbox, Monokai, Catppuccin, VS Code) plus your own custom colours under **Settings → Appearance**:
 
 - Collapsible sidebar (Home, Trending with Music, Gaming and Movies tabs, Playlists, History, Downloads, Library, Favorites, Watch Later, Settings), a centered pill search, and multiple windows via the header ⧉ button (each window is a full app instance with its own player)
 - Playlists, Library, and Settings use full-width titled cards that follow the window width; Playlists supports create, inline rename, and two-step delete, and Favorites / Watch Later stay pinned to the sidebar as protected built-in playlists
@@ -32,7 +32,8 @@ Each window is a separate process with its own player. Windows share the setting
 - Optional external HTTP proxy for all traffic (Settings, applied at restart)
 - Optional lighter subscription refresh through the built-in youtubei.js (Settings), with yt-dlp as fallback
 - Home has Videos, Shorts, Live and Posts tabs for your subscriptions
-- A channel page has Videos and Shorts tabs
+- A channel page has Videos, Shorts, Live and Posts tabs
+- Hindi (Devanagari) text is shaped correctly, with a bundled font
 - Autoplay switch beside Up next plays the next video in the list
 - The sidebar lists subscribed channels with their pictures; a channel page has Subscribe/Unsubscribe under the picture
 - Chapter buttons under the player jump to a chapter
@@ -70,7 +71,7 @@ Veytune is a staged rewrite and is **not yet at feature parity** with upstream F
 | DeArrow | ✅ opt-in titles/thumbnails |
 | Browser-extension deep links | ❌ |
 | External player | ✅ mpv integrated via IPC (also the player) |
-| Full theme support | ◐ six built-in themes; no custom colors |
+| Full theme support | ✅ Nine built-in themes and custom colors |
 | Video screenshot | ✅ mpv capture to `~/Pictures` (optional downscale) |
 | Multiple windows | ✅ separate processes via header ⧉ button or right-click |
 | Mini player (PiP) | ✅ on X11 (floating embed window) |
@@ -114,6 +115,7 @@ These install the `veytune` binary, desktop entry, and icon. They do **not** rep
 ### From source
 
 ```sh
+# Building needs Rust 1.95 or newer.
 sudo pacman -S --needed rust cargo yt-dlp mpv ffmpeg curl   # Arch example
 cd native
 cargo build --release

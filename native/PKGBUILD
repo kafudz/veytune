@@ -93,6 +93,9 @@ package() {
       "$pkgdir/usr/share/icons/hicolor/symbolic/apps/veytune-symbolic.svg"
   fi
   install -Dm644 "$repo_dir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  if [[ -f "$repo_dir/native/assets/fonts/OFL.txt" ]]; then
+    install -Dm644 "$repo_dir/native/assets/fonts/OFL.txt" "$pkgdir/usr/share/licenses/$pkgname/OFL-NotoSansDevanagari.txt"
+  fi
   install -Dm644 "$native_dir/veytune.desktop" "$pkgdir/usr/share/applications/veytune.desktop"
   install -Dm644 "$native_dir/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 "$native_dir/MIGRATION_STATUS.md" "$pkgdir/usr/share/doc/$pkgname/MIGRATION_STATUS.md"

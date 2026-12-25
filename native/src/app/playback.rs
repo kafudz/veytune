@@ -924,16 +924,17 @@ impl VeytuneApp {
             .inner_margin(egui::Margin::symmetric(12, 4))
     }
 
-    pub(super) fn draw_player_panel(&mut self, ctx: &egui::Context) {
+    pub(super) fn draw_player_panel(&mut self, ui: &mut egui::Ui) {
+        let ctx = &ui.ctx().clone();
         // On the Watch page the toolbar lives in-page; the bottom bar
         // only shows while browsing other tabs with PiP playback running.
         if self.current_tab == Tab::Watch || self.player.is_none() {
             return;
         }
         let mut actions = PlayerActions::default();
-        egui::TopBottomPanel::bottom("player")
+        egui::Panel::bottom("player")
             .frame(Self::player_bar_frame())
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 let embed_present = self.embed.is_some();
                 let pip_active = self.pip;
                 let pip_width = self.embed.as_ref().map(|e| e.pip_width()).unwrap_or(320);

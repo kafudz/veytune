@@ -84,6 +84,7 @@ cargo build --release
 ## Themes
 
 Settings → Appearance offers Dark (default), Light, Black, Nord, Dracula and
-Gruvbox. A theme applies immediately and is saved in `settings.json` as
+Gruvbox, Monokai, Catppuccin, VS Code. "Custom" derives a theme from five
+colours you pick. A theme applies immediately and is saved in `settings.json` as
 `"theme"`. To add one, append a `Palette` to `THEMES` in `src/theme.rs`;
 `cargo test` checks that its text stays readable.

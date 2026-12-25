@@ -638,19 +638,38 @@ impl YtDlp {
 
     /// A channel's Shorts; empty for a channel without that tab.
     pub fn channel_shorts(&self, channel_id: &str, limit: usize) -> Result<Vec<Video>> {
-        if !is_valid_channel_id(channel_id) {
-            bail!("Invalid channel ID");
-        }
-        let url = format!("https://www.youtube.com/channel/{channel_id}/shorts");
-        let mut videos = match self.flat_list(&url, limit.clamp(1, 30)) {
-            Ok((videos, _)) => videos,
-            Err(error) if error.to_string().contains("does not have a shorts tab") => Vec::new(),
-            Err(error) => return Err(error),
-        };
+        let mut videos = self.optional_tab(channel_id, "shorts", limit)?;
         for video in &mut videos {
             video.is_short = true;
         }
         Ok(videos)
+    }
+
+    /// A channel's live and past streams; empty without that tab.
+    pub fn channel_streams(&self, channel_id: &str, limit: usize) -> Result<Vec<Video>> {
+        let mut videos = self.optional_tab(channel_id, "streams", limit)?;
+        for video in &mut videos {
+            video.is_stream = true;
+        }
+        Ok(videos)
+    }
+
+    fn optional_tab(&self, channel_id: &str, tab: &str, limit: usize) -> Result<Vec<Video>> {
+        if !is_valid_channel_id(channel_id) {
+            bail!("Invalid channel ID");
+        }
+        let url = format!("https://www.youtube.com/channel/{channel_id}/{tab}");
+        match self.flat_list(&url, limit.clamp(1, 30)) {
+            Ok((videos, _)) => Ok(videos),
+            Err(error)
+                if error
+                    .to_string()
+                    .contains(&format!("does not have a {tab} tab")) =>
+            {
+                Ok(Vec::new())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Flat listing of a YouTube list page, with approximate upload dates.
