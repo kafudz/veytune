@@ -281,7 +281,7 @@ impl VeytuneApp {
         if !collapsed {
             ui.label(RichText::new("Channels").size(10.0).strong());
         }
-        let mut channels = self.library.subscriptions.clone();
+        let mut channels: Vec<_> = self.library.subscriptions.iter().collect();
         channels.sort_by_cached_key(|c| c.name.to_lowercase());
         let mut open = None;
         let mut unsubscribe = None;
@@ -345,7 +345,7 @@ impl VeytuneApp {
         if let Some(id) = unsubscribe {
             if self.library.unsubscribe(&id) {
                 self.save_library_best_effort();
-                self.status_message = "Unsubscribed".to_owned();
+                self.notify("Unsubscribed".to_owned());
             }
         }
     }
@@ -474,24 +474,31 @@ impl VeytuneApp {
     }
 
     /// YouTube-style responsive card grid. Returns the clicked video.
-    pub(super) fn draw_video_grid(&self, ui: &mut egui::Ui, videos: &[Video]) -> Option<Video> {
+    pub(super) fn draw_video_grid(&mut self, ui: &mut egui::Ui, videos: &[Video]) -> Option<Video> {
         let avail = ui.available_width();
         let cols = ((avail / 240.0) as usize).clamp(1, 6);
         let gap = 14.0;
         let card_w = ((avail - gap * (cols - 1) as f32) / cols as f32).max(150.0);
         let mut clicked = None;
-        for chunk in videos.chunks(cols) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for video in chunk {
-                    let texture = self.thumbnails.get(&video.id).map(|(h, s)| (h, *s));
-                    if draw_video_card(ui, video, texture, card_w) {
-                        clicked = Some(video.clone());
+        let mut visible: Vec<Video> = Vec::new();
+        for (row, chunk) in videos.chunks(cols).enumerate() {
+            let drawn = lazy_row(ui, ("grid", row, card_w as u32), |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for video in chunk {
+                        let texture = self.thumbnails.get(&video.id).map(|(h, s)| (h, *s));
+                        if draw_video_card(ui, video, texture, card_w) {
+                            clicked = Some(video.clone());
+                        }
                     }
-                }
+                });
+                ui.add_space(18.0);
             });
-            ui.add_space(18.0);
+            if drawn {
+                visible.extend_from_slice(chunk);
+            }
         }
+        self.queue_thumbnails(ui.ctx(), &visible);
         clicked
     }
 
@@ -699,7 +706,6 @@ impl VeytuneApp {
             return;
         }
         let snapshot = self.feed_mut(kind).videos.clone();
-        self.queue_thumbnails(ui.ctx(), &snapshot);
         if let Some(video) = self.draw_video_grid(ui, &snapshot) {
             self.open_watch(video, snapshot);
         }
@@ -723,7 +729,7 @@ impl VeytuneApp {
                     self.library.clear_history();
                     self.save_library_best_effort();
                     self.history_confirm_clear = false;
-                    self.status_message = "History cleared".to_owned();
+                    self.notify("History cleared".to_owned());
                 }
                 if ui.button("Cancel").clicked() {
                     self.history_confirm_clear = false;
@@ -740,100 +746,90 @@ impl VeytuneApp {
             );
             return;
         }
-        let entries = self.library.history.clone();
-        let snapshot: Vec<Video> = entries
-            .iter()
-            .map(|h| Video {
-                id: h.video_id.clone(),
-                title: h.title.clone(),
-                url: format!("https://www.youtube.com/watch?v={}", h.video_id),
-                uploader: h.author.clone(),
-                duration: h.duration,
-                thumbnail: Some(crate::model::canonical_thumbnail_url(&h.video_id)),
-                channel_id: Some(h.author_id.clone()),
-                view_count: h.view_count,
-                timestamp: if h.time_watched > 0 {
-                    Some(h.time_watched)
-                } else {
-                    None
-                },
-                ..Video::default()
-            })
-            .collect();
-        self.queue_thumbnails(ui.ctx(), &snapshot);
-
         let mut open_index: Option<usize> = None;
         let mut remove_index: Option<usize> = None;
-        for (index, (entry, video)) in entries.iter().zip(snapshot.iter()).enumerate() {
-            ui.horizontal(|ui| {
-                let clicked = draw_thumbnail(
-                    ui,
-                    video,
-                    self.thumbnails.get(&video.id).map(|(h, s)| (h, *s)),
-                    200.0,
-                );
-                if clicked {
-                    open_index = Some(index);
-                }
-                ui.add_space(10.0);
-                ui.vertical(|ui| {
-                    ui.set_width((ui.available_width() - 60.0).max(120.0));
-                    let resp = ui.add(
-                        egui::Label::new(RichText::new(video.title.as_str()).size(11.5).strong())
-                            .sense(egui::Sense::click()),
+        let mut visible = Vec::new();
+        for (index, entry) in self.library.history.iter().enumerate() {
+            let drawn = lazy_row(ui, ("history", index), |ui| {
+                ui.horizontal(|ui| {
+                    let video = &history_video(entry);
+                    let clicked = draw_thumbnail(
+                        ui,
+                        video,
+                        self.thumbnails.get(&video.id).map(|(h, s)| (h, *s)),
+                        200.0,
                     );
-                    if resp.clicked() {
+                    if clicked {
                         open_index = Some(index);
                     }
-                    video_context_menu(&resp, video);
-                    let author = if entry.author.is_empty() {
-                        "Unknown channel"
-                    } else {
-                        &entry.author
-                    };
-                    let when = if entry.time_watched > 0 {
-                        format!(" · {}", age_label(entry.time_watched))
-                    } else {
-                        String::new()
-                    };
-                    ui.label(
-                        RichText::new(format!("{author}{when}"))
-                            .size(10.0)
-                            .color(theme::p().text_dim),
-                    );
-                    if let (Some(progress), Some(duration)) = (entry.watch_progress, entry.duration)
-                    {
-                        if duration > 0.0 {
-                            let frac = (progress / duration).clamp(0.0, 1.0) as f32;
-                            ui.add(egui::ProgressBar::new(frac).desired_height(5.0));
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} watched",
-                                    crate::player::format_time(progress)
-                                ))
-                                .size(9.5)
-                                .color(theme::p().text_dim),
-                            );
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.set_width((ui.available_width() - 60.0).max(120.0));
+                        let resp = ui.add(
+                            egui::Label::new(
+                                RichText::new(video.title.as_str()).size(11.5).strong(),
+                            )
+                            .sense(egui::Sense::click()),
+                        );
+                        if resp.clicked() {
+                            open_index = Some(index);
                         }
+                        video_context_menu(&resp, video);
+                        let author = if entry.author.is_empty() {
+                            "Unknown channel"
+                        } else {
+                            &entry.author
+                        };
+                        let when = if entry.time_watched > 0 {
+                            format!(" · {}", age_label(entry.time_watched))
+                        } else {
+                            String::new()
+                        };
+                        ui.label(
+                            RichText::new(format!("{author}{when}"))
+                                .size(10.0)
+                                .color(theme::p().text_dim),
+                        );
+                        if let (Some(progress), Some(duration)) =
+                            (entry.watch_progress, entry.duration)
+                        {
+                            if duration > 0.0 {
+                                let frac = (progress / duration).clamp(0.0, 1.0) as f32;
+                                ui.add(egui::ProgressBar::new(frac).desired_height(5.0));
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} watched",
+                                        crate::player::format_time(progress)
+                                    ))
+                                    .size(9.5)
+                                    .color(theme::p().text_dim),
+                                );
+                            }
+                        }
+                    });
+                    if ui.small_button("✕").clicked() {
+                        remove_index = Some(index);
                     }
                 });
-                if ui.small_button("✕").clicked() {
-                    remove_index = Some(index);
-                }
+                ui.add_space(10.0);
             });
-            ui.add_space(10.0);
+            if drawn {
+                visible.push(history_video(entry));
+            }
         }
+        self.queue_thumbnails(ui.ctx(), &visible);
         if let Some(index) = remove_index {
-            if let Some(entry) = entries.get(index) {
+            if let Some(entry) = self.library.history.get(index) {
                 if self.library.remove_history(&entry.video_id.clone()) {
                     self.save_library_best_effort();
-                    self.status_message = "Removed from history".to_owned();
+                    self.notify("Removed from history".to_owned());
                 }
             }
         }
         if let Some(index) = open_index {
-            if let Some(video) = snapshot.get(index).cloned() {
-                self.open_watch(video, snapshot.clone());
+            let queue: Vec<Video> = self.library.history.iter().map(history_video).collect();
+            if let Some(video) = queue.get(index).cloned() {
+                self.open_watch(video, queue);
             }
         }
     }
@@ -935,7 +931,7 @@ impl VeytuneApp {
             if subscribed {
                 if self.library.unsubscribe(&channel_id) {
                     self.save_library_best_effort();
-                    self.status_message = "Unsubscribed".to_owned();
+                    self.notify("Unsubscribed".to_owned());
                 }
             } else {
                 self.subscribe(channel_id.clone(), name.clone());
@@ -976,7 +972,6 @@ impl VeytuneApp {
             ui.label("Nothing found here for this channel.");
             return;
         }
-        self.queue_thumbnails(ui.ctx(), &videos);
         if let Some(video) = self.draw_video_grid(ui, &videos) {
             self.open_watch(video, videos);
         }
@@ -1053,8 +1048,13 @@ impl VeytuneApp {
             ui.label("No community posts cached yet.");
             return;
         }
-        let posts = self.library.community_posts.clone();
+        let total = self.library.community_posts.len();
+        let shown = total.min(self.posts_shown);
+        let posts = self.library.community_posts[..shown].to_vec();
         self.draw_post_cards(ui, &posts);
+        if shown < total && ui.button("Show more posts").clicked() {
+            self.posts_shown += 50;
+        }
     }
 
     fn draw_post_cards(&mut self, ui: &mut egui::Ui, posts: &[crate::model::CommunityPost]) {
@@ -1240,7 +1240,6 @@ impl VeytuneApp {
                 ..Default::default()
             })
             .collect();
-        self.queue_thumbnails(ui.ctx(), &videos);
         if let Some(video) = self.draw_video_grid(ui, &videos) {
             self.open_watch(video, videos.clone());
         }
@@ -1429,7 +1428,6 @@ impl VeytuneApp {
         ui.add_space(12.0);
 
         let snapshot = self.feed_snapshot(tab, 60);
-        self.queue_thumbnails(ui.ctx(), &snapshot);
         if snapshot.is_empty() {
             ui.label(
                 RichText::new("Nothing cached here yet. Press “Refresh feeds”, or import legacy FreeTube data (Settings).")
@@ -1438,5 +1436,20 @@ impl VeytuneApp {
         } else if let Some(video) = self.draw_video_grid(ui, &snapshot) {
             self.open_watch(video, snapshot);
         }
+    }
+}
+
+fn history_video(h: &crate::model::HistoryEntry) -> Video {
+    Video {
+        id: h.video_id.clone(),
+        title: h.title.clone(),
+        url: format!("https://www.youtube.com/watch?v={}", h.video_id),
+        uploader: h.author.clone(),
+        duration: h.duration,
+        thumbnail: Some(crate::model::canonical_thumbnail_url(&h.video_id)),
+        channel_id: Some(h.author_id.clone()),
+        view_count: h.view_count,
+        timestamp: (h.time_watched > 0).then_some(h.time_watched),
+        ..Video::default()
     }
 }

@@ -64,7 +64,10 @@ impl VeytuneApp {
         self.save_player_progress();
         if let Some(session) = self.player.take() {
             let PlayerSession {
-                handle, mut child, ..
+                handle,
+                mut child,
+                ipc,
+                ..
             } = session;
             handle.quit();
             handle.join_threads(std::time::Duration::from_secs(2));
@@ -76,8 +79,22 @@ impl VeytuneApp {
             self.workers.spawn(move || {
                 let _ = child.wait();
             });
+            if let Some(ipc) = ipc {
+                let _ = std::fs::remove_file(ipc);
+            }
         }
         self.clear_embed();
+    }
+
+    /// Stop after mpv reported a failure and offer to try again.
+    pub(super) fn fail_playback(&mut self, reason: &str) {
+        let retry = self.player.as_ref().and_then(|session| {
+            let video = self.watch.clone().filter(|w| w.id == session.video_id)?;
+            Some((video, session.position.max(session.seek_on_load)))
+        });
+        self.stop_player();
+        self.retry = retry;
+        self.error_message = Some(format!("Playback failed: {reason}"));
     }
 
     /// Change the playback quality preference and restart the current
@@ -115,6 +132,7 @@ impl VeytuneApp {
     }
 
     pub(super) fn play_video(&mut self, video: &Video) {
+        self.retry = None;
         let url = video.display_url();
         if let Err(error) = crate::ytdlp::validate_youtube_url(&url) {
             self.error_message = Some(error.to_string());
@@ -261,24 +279,20 @@ impl VeytuneApp {
         // with us can wedge in teardown ignoring SIGTERM; SIGKILL cannot
         // be blocked. Graceful quit still runs first on the normal path.
         crate::ytdlp::set_pdeathsig_with_signal(&mut command, libc::SIGKILL);
-        match command.arg(&url).spawn() {
+        // With a control socket the URL is sent once, over IPC, so no event
+        // is missed; `--idle=once` makes mpv wait for it.
+        if ipc_path.is_some() {
+            command.arg("--idle=once");
+        } else {
+            command.arg(&url);
+        }
+        match command.spawn() {
             Ok(mut child) => {
-                // Try to establish the IPC session; on failure fall back
-                // to the old fire-and-forget external launch (reaped).
-                let session =
-                    ipc_path
-                        .as_deref()
-                        .and_then(|path| match crate::player::connect(path, &url) {
-                            Ok((handle, events)) => Some((handle, events)),
-                            Err(error) => {
-                                eprintln!(
-                                "veytune: mpv IPC unavailable ({error}); external playback only"
-                            );
-                                None
-                            }
-                        });
+                let session = ipc_path
+                    .as_deref()
+                    .map(|path| crate::player::connect(path, &url));
                 match session {
-                    Some((handle, events)) => {
+                    Some(Ok((handle, events))) => {
                         self.player = Some(PlayerSession {
                             handle,
                             events,
@@ -297,20 +311,32 @@ impl VeytuneApp {
                             seek_on_load: self.pending_seek,
                             last_saved_progress: 0.0,
                             chapters: Vec::new(),
+                            ipc: ipc_path,
                         });
                         self.pending_seek = 0.0;
                         self.status_message = format!("Playing {} (mpv)", video.title);
+                        self.error_message = None;
+                    }
+                    Some(Err(error)) => {
+                        // Uncontrollable and idle: do not leave it running.
+                        let _ = child.kill();
+                        self.workers.spawn(move || {
+                            let _ = child.wait();
+                        });
+                        self.clear_embed();
+                        self.error_message = Some(format!("Could not control mpv: {error}"));
+                        return;
                     }
                     None => {
-                        // Reap mpv: dropping a `Child` without waiting leaves
-                        // a zombie until this process exits, one per play.
+                        // External window without IPC. Reap mpv: dropping a
+                        // `Child` leaves a zombie until this process exits.
                         self.workers.spawn(move || {
                             let _ = child.wait();
                         });
                         self.status_message = format!("Opened {} in mpv", video.title);
+                        self.error_message = None;
                     }
                 }
-                self.error_message = None;
                 self.record_history(video);
             }
             Err(error) => {

@@ -106,10 +106,12 @@ impl VeytuneApp {
                             eprintln!("veytune: could not save imported settings: {error}")
                         }
                     }
+                    // Older queued snapshots must not be written after this.
+                    self.flush_library();
                     let stats = self.library.merge_import(data);
                     match storage::save_library(&self.library) {
                         Ok(()) => {
-                            self.status_message = format!(
+                            self.notify(format!(
                                 "Imported {} subscriptions, {} history, {} profiles, {} playlists ({} videos), \
                                  {} search entries, {} feed videos (legacy found: {} subs / {} history / {} playlists; \
                                  {} malformed lines skipped, {} operator-update lines skipped{})",
@@ -130,7 +132,7 @@ impl VeytuneApp {
                                 } else {
                                     format!("; missing: {}", report.missing_files.join(", "))
                                 },
-                            );
+                            ));
                             self.error_message = None;
                         }
                         Err(error) => {
@@ -155,7 +157,7 @@ impl VeytuneApp {
             match r {
                 Ok(Ok(path)) => {
                     self.screenshot_receiver = None;
-                    self.status_message = format!("Screenshot saved: {}", path.display());
+                    self.notify(format!("Screenshot saved: {}", path.display()));
                 }
                 Ok(Err(e)) => {
                     self.screenshot_receiver = None;
@@ -333,6 +335,7 @@ impl VeytuneApp {
                 }
             }
             let mut ended = false;
+            let mut failure: Option<String> = None;
             for event in drained {
                 match event {
                     PlayerEvent::Property { name, value } => {
@@ -391,6 +394,10 @@ impl VeytuneApp {
                         }
                     }
                     PlayerEvent::Ended => ended = true,
+                    PlayerEvent::Failed(reason) => failure = Some(reason),
+                    PlayerEvent::ConnectFailed => {
+                        failure = Some("mpv did not open its control socket".to_owned());
+                    }
                     PlayerEvent::Disconnected => disconnected = true,
                 }
             }
@@ -441,21 +448,10 @@ impl VeytuneApp {
                     self.save_player_progress();
                 }
             }
-            if disconnected {
-                self.save_player_progress();
-                if let Some(session) = self.player.take() {
-                    let PlayerSession {
-                        handle, mut child, ..
-                    } = session;
-                    handle.join_threads(std::time::Duration::from_secs(2));
-                    if matches!(child.try_wait(), Ok(None)) {
-                        let _ = child.kill();
-                    }
-                    self.workers.spawn(move || {
-                        let _ = child.wait();
-                    });
-                }
-                self.clear_embed();
+            if let Some(reason) = failure {
+                self.fail_playback(&reason);
+            } else if disconnected && self.player.is_some() {
+                self.stop_player();
                 self.status_message = "Playback ended".to_owned();
             }
         }
@@ -563,6 +559,7 @@ impl VeytuneApp {
         }
 
         let mut any_download_finished = false;
+        let mut downloads_changed = false;
         while let Ok(event) = self.download_receiver.try_recv() {
             if let Some(task) = self
                 .downloads
@@ -573,12 +570,21 @@ impl VeytuneApp {
                     task.progress = progress;
                 }
                 task.status = event.message;
+                if event.planned.is_some() || event.saved.is_some() {
+                    task.planned = event.planned.or(task.planned.take());
+                    task.saved = event.saved.or(task.saved.take());
+                    downloads_changed = true;
+                }
                 if event.finished && !task.finished {
                     any_download_finished = true;
+                    downloads_changed = true;
                 }
                 task.finished = event.finished;
                 task.failed = event.failed;
             }
+        }
+        if downloads_changed {
+            self.save_downloads();
         }
         if any_download_finished {
             let doomed: Vec<u64> = self
@@ -614,12 +620,17 @@ impl eframe::App for VeytuneApp {
         }
         self.stop_player();
         self.workers.shutdown(std::time::Duration::from_secs(5));
+        self.flush_library();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
         ctx.set_zoom_factor(self.settings.ui_scale.clamp(0.7, 1.6));
         self.receive_background_events(ctx);
+        let warnings = crate::persist::take_warnings();
+        if !warnings.is_empty() {
+            self.error_message = Some(warnings.join("  "));
+        }
         // Set by a right-click menu during the previous frame.
         if let Some(args) =
             ctx.data_mut(|data| data.remove_temp::<Vec<String>>(new_window_request()))
@@ -720,6 +731,8 @@ impl eframe::App for VeytuneApp {
         // Status bar only surfaces errors now (the green playing dot moved
         // into the sidebar under Settings; routine status text is gone).
         if self.error_message.is_some() {
+            let mut dismiss = false;
+            let mut retry = false;
             egui::Panel::bottom("status")
                 .frame(
                     egui::Frame::default()
@@ -736,8 +749,25 @@ impl eframe::App for VeytuneApp {
                                     .color(theme::p().error),
                             );
                         }
+                        retry = self.retry.is_some()
+                            && self
+                                .error_message
+                                .as_ref()
+                                .is_some_and(|e| e.starts_with("Playback failed"))
+                            && ui.small_button("Retry").clicked();
+                        dismiss = ui.small_button("✕").on_hover_text("Dismiss").clicked();
                     });
                 });
+            if retry {
+                if let Some((video, position)) = self.retry.take() {
+                    self.pending_seek = position;
+                    self.current_tab = Tab::Watch;
+                    self.play_video(&video);
+                }
+            } else if dismiss {
+                self.error_message = None;
+                self.retry = None;
+            }
         }
 
         egui::CentralPanel::default()
@@ -857,7 +887,12 @@ impl eframe::App for VeytuneApp {
             || self.channel_posts_receiver.is_some()
             || self.downloads.iter().any(|task| !task.finished)
         {
-            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            // A paused player only needs its IPC events picked up now and then.
+            let paused = self.player.as_ref().is_some_and(|p| p.paused)
+                && !self.busy
+                && self.downloads.iter().all(|task| task.finished);
+            let wait = if paused { 500 } else { 120 };
+            ctx.request_repaint_after(std::time::Duration::from_millis(wait));
         }
     }
 }

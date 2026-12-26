@@ -6,8 +6,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::Sender,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{RecvTimeoutError, Sender},
         Arc,
     },
     time::{Duration, Instant},
@@ -256,6 +256,52 @@ fn lower_priority(cmd: &mut Command) {
 /// Ask the kernel to kill the child when the spawning thread dies
 /// (Linux `PR_SET_PDEATHSIG`). Covers SIGKILL of veytune, where `on_exit`
 /// never runs and yt-dlp/mpv would otherwise be orphaned. No-op elsewhere.
+fn kill_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(child.id()) {
+        // SAFETY: plain syscall. The child leads its own process group and
+        // is not reaped yet, or its members still hold the group alive.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Forward the file names recorded so far; true once one is known.
+fn report_files(record: Option<&Path>, task_id: u64, events: &Sender<DownloadEvent>) -> bool {
+    let Some(text) = record.and_then(|path| std::fs::read_to_string(path).ok()) else {
+        return false;
+    };
+    // Only complete lines: yt-dlp may be in the middle of writing one.
+    let value = |key: &str| {
+        text.split_inclusive('\n')
+            .filter_map(|line| {
+                line.strip_suffix('\n')?
+                    .strip_prefix(key)?
+                    .strip_prefix('\t')
+            })
+            .next_back()
+            .map(str::to_owned)
+    };
+    let (planned, saved) = (value("planned"), value("saved"));
+    if planned.is_none() && saved.is_none() {
+        return false;
+    }
+    let _ = events.send(DownloadEvent {
+        task_id,
+        message: match &saved {
+            Some(_) => "Saved".to_owned(),
+            None => "Downloading…".to_owned(),
+        },
+        planned,
+        saved,
+        ..Default::default()
+    });
+    true
+}
+
 pub(crate) fn set_pdeathsig(cmd: &mut std::process::Command) {
     set_pdeathsig_with_signal(cmd, libc::SIGTERM);
 }
@@ -794,7 +840,8 @@ impl YtDlp {
     /// download finishes). Errors go to stderr, drained by a side thread so
     /// the pipe cannot fill and block the child.
     ///
-    /// Setting `cancel` kills the child at the next output line.
+    /// Setting `cancel` kills yt-dlp and its helpers (ffmpeg) within a
+    /// fraction of a second, even while they print nothing.
     pub fn download(
         &self,
         url: &str,
@@ -811,9 +858,35 @@ impl YtDlp {
         std::fs::create_dir_all(destination)
             .with_context(|| format!("could not create {}", destination.display()))?;
 
+        // yt-dlp appends the file names it chose here, so that deleting a
+        // download removes exactly those files.
+        static RECORD: AtomicU64 = AtomicU64::new(0);
+        let record = crate::storage::private_scratch_dir().map(|dir| {
+            dir.join(format!(
+                "download-{}-{}.txt",
+                std::process::id(),
+                RECORD.fetch_add(1, Ordering::Relaxed)
+            ))
+        });
+
         let format = format_selector(options.max_height);
         let mut download_command = Command::new(&self.executable);
         set_pdeathsig(&mut download_command);
+        // Its own process group, so cancelling also reaches ffmpeg.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut download_command, 0);
+        if let Some(record) = &record {
+            let _ = std::fs::remove_file(record);
+            for template in [
+                "before_dl:planned\t%(filename)s",
+                "after_move:saved\t%(filepath)s",
+            ] {
+                download_command
+                    .arg("--print-to-file")
+                    .arg(template)
+                    .arg(record);
+            }
+        }
         let mut child = download_command
             .args(JS_ARGS)
             .args([
@@ -828,6 +901,8 @@ impl YtDlp {
                 "--no-colors",
                 "--no-warnings",
                 "--continue",
+                "--socket-timeout",
+                "30",
                 "--no-overwrites",
                 "--no-playlist",
                 "--format",
@@ -869,33 +944,61 @@ impl YtDlp {
                         task_id,
                         progress: None,
                         message: bounded,
-                        finished: false,
-                        failed: false,
+                        ..Default::default()
                     });
                 }
                 line.clear();
             }
         });
 
-        let stdout = child
-            .stdout
-            .take()
-            .context("yt-dlp stdout was unavailable")?;
+        let mut stdout = BufReader::new(
+            child
+                .stdout
+                .take()
+                .context("yt-dlp stdout was unavailable")?,
+        );
+        let (line_tx, line_rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut line = Vec::new();
+            while stdout.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                if line_tx
+                    .send(String::from_utf8_lossy(&line).into_owned())
+                    .is_err()
+                {
+                    break;
+                }
+                line.clear();
+            }
+        });
+
         let mut last_sent_percent: Option<u32> = None;
-        for line in BufReader::new(stdout).lines() {
+        let mut planned_sent = false;
+        let mut exited_at: Option<Instant> = None;
+        loop {
             if cancel.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = err_thread.join();
+                kill_group(&mut child);
+                report_files(record.as_deref(), task_id, events);
+                if let Some(record) = &record {
+                    let _ = std::fs::remove_file(record);
+                }
                 bail!("Download cancelled");
             }
-            let line = match line {
+            if !planned_sent {
+                planned_sent = report_files(record.as_deref(), task_id, events);
+            }
+            let line = match line_rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) => line,
-                Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = err_thread.join();
-                    return Err(error).context("could not read yt-dlp download output");
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    // A helper that outlives yt-dlp must not hold us here.
+                    if child.try_wait().context("could not poll yt-dlp")?.is_some()
+                        && exited_at.get_or_insert_with(Instant::now).elapsed()
+                            > Duration::from_secs(2)
+                    {
+                        kill_group(&mut child);
+                        break;
+                    }
+                    continue;
                 }
             };
             let clean = line.trim();
@@ -921,14 +1024,33 @@ impl YtDlp {
                     task_id,
                     progress,
                     message: bounded,
-                    finished: false,
-                    failed: false,
+                    ..Default::default()
                 });
             }
         }
 
-        let status = child.wait().context("could not wait for yt-dlp")?;
-        let _ = err_thread.join();
+        // stdout can close before the process is gone: stay cancellable.
+        let status = loop {
+            if let Some(status) = child.try_wait().context("could not wait for yt-dlp")? {
+                break status;
+            }
+            if cancel.load(Ordering::Relaxed) {
+                kill_group(&mut child);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        // Ends with the pipe; give it a moment rather than joining blindly.
+        for _ in 0..40 {
+            if err_thread.is_finished() {
+                let _ = err_thread.join();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        report_files(record.as_deref(), task_id, events);
+        if let Some(record) = &record {
+            let _ = std::fs::remove_file(record);
+        }
         if cancel.load(Ordering::Relaxed) {
             bail!("Download cancelled");
         }
@@ -942,6 +1064,7 @@ impl YtDlp {
             message: "Download completed".to_owned(),
             finished: true,
             failed: false,
+            ..Default::default()
         });
         Ok(())
     }
@@ -1290,5 +1413,43 @@ null
             "must fall back to any format: {selector}"
         );
         assert_eq!(format_selector(0), "bv*+ba/b");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn silent_download_and_its_helpers_can_be_cancelled() {
+        use super::DownloadOptions;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::{atomic::AtomicBool, Arc};
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("veytune-cancel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stub = dir.join("yt-dlp");
+        // Prints nothing while a child process keeps the pipes open.
+        std::fs::write(&stub, "#!/bin/sh\nsleep 30 &\nwait\n").unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ytdlp = super::YtDlp::with_executable(stub);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let (events, _receiver) = std::sync::mpsc::channel();
+        let start = Instant::now();
+        let result = ytdlp.download(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            &dir,
+            &DownloadOptions {
+                max_height: 720,
+                sponsorblock: false,
+            },
+            1,
+            &events,
+            &cancel,
+        );
+        assert!(result.unwrap_err().to_string().contains("cancelled"));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

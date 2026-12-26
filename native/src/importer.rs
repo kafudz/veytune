@@ -782,7 +782,7 @@ pub fn export_opml(channels: &[Channel]) -> String {
         let name = xml_escape(&channel.name);
         out.push_str(&format!(
             "<outline text=\"{name}\" title=\"{name}\" type=\"rss\" xmlUrl=\"https://www.youtube.com/feeds/videos.xml?channel_id={}\"/>",
-            channel.id
+            xml_escape(&channel.id)
         ));
     }
     out.push_str("</outline></body></opml>");
@@ -1037,6 +1037,16 @@ fn channels_from_json_value(value: &Value) -> Vec<Channel> {
 /// Parse a subscription file by content/extension: OPML/XML, YouTube
 /// JSON, NewPipe JSON, CSV, or legacy Veytune profiles `.db` (JSONL).
 pub fn parse_subscription_file(content: &str, filename: &str) -> Result<Vec<Channel>, String> {
+    let mut channels = parse_any_format(content, filename)?;
+    // Only real channel IDs may reach URLs, file formats and the library.
+    channels.retain(|c| c.id.starts_with("UC") && crate::ytdlp::is_valid_channel_id(&c.id));
+    if channels.is_empty() {
+        return Err("No subscriptions found in file".to_owned());
+    }
+    Ok(channels)
+}
+
+fn parse_any_format(content: &str, filename: &str) -> Result<Vec<Channel>, String> {
     let lower = filename.to_lowercase();
     let trimmed = content.trim_start();
     if trimmed.starts_with('<') || lower.ends_with(".opml") || lower.ends_with(".xml") {
@@ -1102,6 +1112,17 @@ mod tests {
             file.write_all(lines.as_bytes()).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn subscription_import_rejects_bad_channel_ids() {
+        let csv = "Channel ID,Channel URL,Channel title\n\
+                   UCaaaaaaaaaaaaaaaaaaaa,u,Good\n\
+                   ../../etc,u,Bad\n\
+                   UC\"><x,u,Worse\n";
+        let parsed = parse_subscription_file(csv, "subs.csv").unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "Good");
     }
 
     #[test]

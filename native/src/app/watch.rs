@@ -58,7 +58,7 @@ impl VeytuneApp {
             .filter(|v| v.id != current.id)
             .cloned()
             .collect();
-        self.queue_thumbnails(ui.ctx(), &queue);
+        self.queue_thumbnails(ui.ctx(), &queue[..queue.len().min(100)]);
 
         let playing_this = self
             .player
@@ -792,11 +792,11 @@ impl VeytuneApp {
             self.settings.caption_lang = lang;
             match storage::save_settings(&self.settings) {
                 Ok(()) => {
-                    self.status_message = if self.settings.caption_lang.is_empty() {
+                    self.notify(if self.settings.caption_lang.is_empty() {
                         "Caption preference cleared".to_owned()
                     } else {
                         format!("Caption language: {}", self.settings.caption_lang)
-                    };
+                    });
                 }
                 Err(error) => self.error_message = Some(error.to_string()),
             }
@@ -826,7 +826,7 @@ impl VeytuneApp {
                 if subscribed {
                     if self.library.unsubscribe(&cid) {
                         self.save_library_best_effort();
-                        self.status_message = "Unsubscribed".to_owned();
+                        self.notify("Unsubscribed".to_owned());
                     }
                 } else {
                     let name = if current.uploader.is_empty() {

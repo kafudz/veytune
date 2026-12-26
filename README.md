@@ -24,7 +24,7 @@ Thumbnails are fetched from allowlisted image hosts (i.ytimg.com, *.googleuserco
 - On a video thumbnail or title (grids, search results, history, playlists, Up next): **Open in new window** or **Copy link**
 - On a sidebar entry: **Open in new window** starts another window on that page
 
-Each window is a separate process with its own player. Windows share the settings and library files, so when two save at once the last one wins.
+Each window is a separate process with its own player. Windows share the settings and library files; saves are locked and merged, and a window shows the others' changes after a restart.
 
 ### Home, channels and chapters
 
@@ -42,7 +42,7 @@ Each window is a separate process with its own player. Windows share the setting
 - Watch videos without ads, via mpv's yt-dlp hook (H.264-preferred format selection with hardware decode where available, e.g. VA-API/QSV on Intel iGPUs)
 - Search YouTube or paste a video URL; metadata includes chapters and caption tracks when available
 - YouTube's JavaScript is run by [QuickJS](https://quickjs-ng.github.io/quickjs/) through yt-dlp; Deno is not used
-- Background downloads with progress and cancellation, plus per-download delete and delete-finished; optional SponsorBlock segment marking (`--sponsorblock-mark`)
+- Background downloads with progress, cancellation and retry, a list that survives restarts, plus per-download delete and delete-finished (only the files that download wrote); optional SponsorBlock segment marking (`--sponsorblock-mark`)
 - Subscriptions without an account: subscribe/unsubscribe in-app, a feed view backed by a persistent cache with on-demand refresh (one yt-dlp call per channel), and subscription export/import (OPML, YouTube JSON, CSV, NewPipe JSON, Veytune DB)
 - Profiles (imported, switchable — they filter the feed), playlists (imported plus create/rename/delete, add videos with “+ List”), watch history (recorded locally, including playback position), search history, and community posts from your subscriptions (fetched live, newest first)
 - Native desktop UI built with `eframe`/`egui`: embedded video surface on X11 with mini-player (PiP), captions/chapters, comments on the Watch page, channel pages, interface/font scale, and multi-window via separate processes
@@ -127,7 +127,7 @@ Optional start page or video: `veytune --tab subscriptions`, `veytune --video <v
 
 ## Data and migration
 
-Veytune stores its settings and library at `<config>/veytune/settings.json` and `library.json` (schema v2, written atomically with fsync). For seamless upgrades, if those files don't exist there yet, the pre-rename `<config>/rustube/` copies (≤0.2.x under its old name) and `<config>/freetube-native/` copies (≤0.1.0) are read as fallbacks; writes always go to the new location.
+Veytune stores its settings and library at `<config>/veytune/settings.json` and `library.json` (schema v2, written atomically with fsync, readable only by you, with three backups). For seamless upgrades, if those files don't exist there yet, the pre-rename `<config>/rustube/` copies (≤0.2.x under its old name) and `<config>/freetube-native/` copies (≤0.1.0) are read as fallbacks; writes always go to the new location.
 
 On first use, go to **Settings → Import legacy subscriptions & history**. The importer reads — and only reads — the six legacy FreeTube NeDB stores (`profiles.db`, `history.db`, `playlists.db`, `search-history.db`, `subscription-cache.db`, `settings.db`) from Electron's user-data directory, e.g. `~/.config/FreeTube/` on Linux. `VEYTUNE_LEGACY_USER_DATA` (or the old `RUSTUBE_LEGACY_USER_DATA`/`FREETUBE_LEGACY_USER_DATA`) overrides the location for portable builds. The legacy files are never modified, compacted, or deleted, so a legacy install keeps working unchanged. From `settings.db` only the portable subset is imported (`defaultQuality` → maximum height, `defaultProfile` → active profile).
 

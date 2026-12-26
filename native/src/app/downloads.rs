@@ -1,6 +1,147 @@
 //! Downloads: starting yt-dlp downloads and the Downloads page.
 
 use super::*;
+use crate::persist::Stored;
+use serde::{Deserialize, Serialize};
+
+/// Saved form of a task, so the list survives a restart.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Record {
+    /// Unique per task (the merge key).
+    id: String,
+    video: String,
+    title: String,
+    url: String,
+    progress: f32,
+    status: String,
+    finished: bool,
+    failed: bool,
+    planned: Option<String>,
+    saved: Option<String>,
+    owner: u32,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct DownloadList {
+    items: Vec<Record>,
+}
+
+impl Stored for DownloadList {}
+
+fn list_path() -> Option<PathBuf> {
+    Some(storage::library_path().with_file_name("downloads.json"))
+}
+
+fn is_running_veytune(pid: u32) -> bool {
+    pid != std::process::id()
+        && std::fs::read_to_string(format!("/proc/{pid}/comm"))
+            .is_ok_and(|name| name.trim().starts_with("veytune"))
+}
+
+fn restore(record: Record, running_elsewhere: bool, task_id: u64) -> DownloadTask {
+    let mut task = DownloadTask {
+        id: task_id,
+        video_id: record.video,
+        title: record.title,
+        progress: record.progress,
+        status: record.status,
+        finished: record.finished,
+        failed: record.failed,
+        cancel: Arc::new(AtomicBool::new(false)),
+        delete_requested: false,
+        key: record.id,
+        url: record.url,
+        planned: record.planned,
+        saved: record.saved,
+        owner: record.owner,
+    };
+    if !task.finished && !running_elsewhere {
+        task.finished = true;
+        task.failed = true;
+        task.status = "Interrupted. Retry resumes it.".to_owned();
+    }
+    task
+}
+
+pub(super) fn load_tasks() -> Vec<DownloadTask> {
+    let Some(path) = list_path() else {
+        return Vec::new();
+    };
+    let list: DownloadList = crate::persist::load(&path, &path);
+    list.items
+        .into_iter()
+        .zip(1..)
+        .map(|(record, id)| {
+            let running = is_running_veytune(record.owner);
+            restore(record, running, id)
+        })
+        .collect()
+}
+
+impl DownloadTask {
+    fn record(&self) -> Record {
+        Record {
+            id: self.key.clone(),
+            video: self.video_id.clone(),
+            title: self.title.clone(),
+            url: self.url.clone(),
+            progress: self.progress,
+            status: self.status.clone(),
+            finished: self.finished,
+            failed: self.failed,
+            planned: self.planned.clone(),
+            saved: self.saved.clone(),
+            owner: self.owner,
+        }
+    }
+
+    /// Another window is downloading it; this one must not touch it.
+    fn elsewhere(&self) -> bool {
+        !self.finished && self.owner != std::process::id()
+    }
+}
+
+/// Whether `name` is an unfinished piece of the planned file `target`
+/// (`.part`, `.ytdl`, fragments, per-format and merge files).
+fn is_partial_of(name: &str, target: &str) -> bool {
+    let stem = target.rsplit_once('.').map_or(target, |(stem, _)| stem);
+    let Some(rest) = name.strip_prefix(stem).and_then(|r| r.strip_prefix('.')) else {
+        return false;
+    };
+    let format_piece = rest
+        .strip_prefix('f')
+        .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()) && r.contains('.'));
+    format_piece
+        || rest.starts_with("temp.")
+        || name
+            .strip_prefix(target)
+            .is_some_and(|r| r == ".ytdl" || r.starts_with(".part"))
+}
+
+/// Remove what this task itself wrote: its finished file, or else the
+/// pieces of an unfinished one. Returns how many files went.
+fn remove_task_files(planned: Option<&str>, saved: Option<&str>) -> usize {
+    if let Some(saved) = saved {
+        return usize::from(std::fs::remove_file(saved).is_ok());
+    }
+    let Some(planned) = planned.map(std::path::Path::new) else {
+        return 0;
+    };
+    let (Some(dir), Some(target)) = (planned.parent(), planned.file_name()) else {
+        return 0;
+    };
+    let target = target.to_string_lossy();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| is_partial_of(&entry.file_name().to_string_lossy(), &target))
+        .filter(|entry| std::fs::remove_file(entry.path()).is_ok())
+        .count()
+}
 
 impl VeytuneApp {
     pub(super) fn start_download(&mut self, video: Video) {
@@ -26,6 +167,10 @@ impl VeytuneApp {
         let task_id = self.next_task_id;
         self.next_task_id = self.next_task_id.wrapping_add(1);
         let cancel = Arc::new(AtomicBool::new(false));
+        let url = video.display_url();
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
         self.downloads.push(DownloadTask {
             id: task_id,
             video_id: video.id.clone(),
@@ -36,14 +181,19 @@ impl VeytuneApp {
             failed: false,
             cancel: cancel.clone(),
             delete_requested: false,
+            key: format!("{}-{started}-{task_id}", std::process::id()),
+            url: url.clone(),
+            planned: None,
+            saved: None,
+            owner: std::process::id(),
         });
+        self.save_downloads();
         self.current_tab = Tab::Downloads;
         self.status_message = format!("Downloading {}", video.title);
         let ytdlp = self.ytdlp.clone();
         let events = self.download_sender.clone();
         let max_height = self.settings.max_height;
         let sponsorblock = self.settings.sponsorblock;
-        let url = video.display_url();
         self.workers.spawn(move || {
             if let Err(error) = ytdlp.download(
                 &url,
@@ -62,49 +212,65 @@ impl VeytuneApp {
                     message: error.to_string(),
                     finished: true,
                     failed: true,
+                    ..Default::default()
                 });
             }
         });
     }
 
-    /// Delete one download: cancel it if running, remove its files
-    /// (matching `[video_id]` in the download directory, yt-dlp's
-    /// `%(title)s [%(id)s].%(ext)s` template), and drop the entry.
-    pub(super) fn delete_download(&mut self, task_id: u64) {
-        let Some((video_id, finished, cancel)) = self
-            .downloads
-            .iter()
-            .find(|t| t.id == task_id)
-            .map(|t| (t.video_id.clone(), t.finished, t.cancel.clone()))
-        else {
+    pub(super) fn save_downloads(&mut self) {
+        let Some(path) = list_path() else {
             return;
         };
-        if !finished {
-            // yt-dlp may still be writing: stop it first, delete when the
-            // worker confirms (see `receive_background_events`).
-            cancel.store(true, Ordering::Relaxed);
-            if let Some(task) = self.downloads.iter_mut().find(|t| t.id == task_id) {
-                task.delete_requested = true;
-                task.status = "Deleting…".to_owned();
-            }
+        let list = DownloadList {
+            items: self.downloads.iter().map(DownloadTask::record).collect(),
+        };
+        if let Err(error) = crate::persist::save(&path, &list) {
+            crate::persist::warn(format!("Could not save the download list: {error:#}"));
+        }
+    }
+
+    /// Delete one download: cancel it if running, remove the files it
+    /// wrote and drop the entry.
+    pub(super) fn delete_download(&mut self, task_id: u64) {
+        let Some(task) = self.downloads.iter_mut().find(|t| t.id == task_id) else {
+            return;
+        };
+        if task.elsewhere() {
             return;
         }
-        let dir = PathBuf::from(self.settings.download_directory.trim());
-        let mut removed = 0;
-        if let Ok(read) = std::fs::read_dir(&dir) {
-            for entry in read.flatten() {
-                if entry
-                    .file_name()
-                    .to_string_lossy()
-                    .contains(&format!("[{video_id}]"))
-                    && std::fs::remove_file(entry.path()).is_ok()
-                {
-                    removed += 1;
-                }
-            }
+        if !task.finished {
+            // yt-dlp may still be writing: stop it first, delete when the
+            // worker confirms (see `receive_background_events`).
+            task.cancel.store(true, Ordering::Relaxed);
+            task.delete_requested = true;
+            task.status = "Deleting…".to_owned();
+            return;
         }
+        let removed = remove_task_files(task.planned.as_deref(), task.saved.as_deref());
         self.downloads.retain(|t| t.id != task_id);
+        self.save_downloads();
         self.notify(format!("Deleted download ({removed} files removed)"));
+    }
+
+    /// Start a failed download again; yt-dlp continues its partial files.
+    fn retry_download(&mut self, task_id: u64) {
+        let Some(index) = self.downloads.iter().position(|t| t.id == task_id) else {
+            return;
+        };
+        let task = &self.downloads[index];
+        let video = Video {
+            id: task.video_id.clone(),
+            title: task.title.clone(),
+            url: task.url.clone(),
+            ..Default::default()
+        };
+        let before = self.downloads.len();
+        self.start_download(video);
+        if self.downloads.len() > before {
+            self.downloads.remove(index);
+        }
+        self.save_downloads();
     }
 
     fn delete_finished_downloads(&mut self) {
@@ -130,6 +296,7 @@ impl VeytuneApp {
         let mut cancel_id: Option<u64> = None;
         let mut delete_id: Option<u64> = None;
         let mut clear_finished = false;
+        let mut retry_id: Option<u64> = None;
         if self.downloads.iter().any(|t| t.finished) {
             let confirming = self.delete_confirm.as_deref() == Some("download:all");
             if ui
@@ -166,8 +333,15 @@ impl VeytuneApp {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(task.title.clone()).strong());
+                            if task.elsewhere() {
+                                ui.label("(another window)");
+                                return;
+                            }
                             if !task.finished && ui.button("Cancel").clicked() {
                                 cancel_id = Some(task.id);
+                            }
+                            if task.failed && ui.button("Retry").clicked() {
+                                retry_id = Some(task.id);
                             }
                             let confirm_key = format!("download:{}", task.id);
                             let confirming =
@@ -224,6 +398,9 @@ impl VeytuneApp {
                 task.status = "Cancelling…".to_owned();
             }
         }
+        if let Some(id) = retry_id {
+            self.retry_download(id);
+        }
         if let Some(id) = delete_id {
             self.delete_confirm = None;
             self.delete_download(id);
@@ -232,5 +409,44 @@ impl VeytuneApp {
             self.delete_confirm = None;
             self.delete_finished_downloads();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_touches_only_this_tasks_files() {
+        let dir = std::env::temp_dir().join(format!("veytune-delete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| dir.join(name);
+        let kept = ["Song [abc].mkv", "My notes [abc].txt", "Song [abc].en.vtt"];
+        let pieces = [
+            "Song [abc].mkv.part",
+            "Song [abc].f137.mp4",
+            "Song [abc].f251.webm.part",
+            "Song [abc].mkv.ytdl",
+        ];
+        for name in kept.iter().chain(&pieces) {
+            std::fs::write(file(name), b"x").unwrap();
+        }
+        let planned = file("Song [abc].mkv");
+        let planned = planned.to_str().unwrap();
+        assert_eq!(remove_task_files(None, None), 0);
+        assert_eq!(remove_task_files(Some(planned), None), pieces.len());
+        assert!(kept.iter().all(|name| file(name).exists()));
+        assert_eq!(remove_task_files(Some(planned), Some(planned)), 1);
+        assert!(file("My notes [abc].txt").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unfinished_download_is_interrupted_after_restart() {
+        let record = Record::default();
+        let task = restore(record.clone(), false, 1);
+        assert!(task.finished && task.failed);
+        assert!(!restore(record, true, 1).finished);
     }
 }

@@ -1,9 +1,10 @@
 use crate::model::{
     Channel, CommunityPost, FeedVideo, HistoryEntry, Playlist, Profile, SearchHistoryEntry,
 };
-use anyhow::{Context, Result};
+use crate::persist::{self, Stored};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::{fs, io::Write, path::PathBuf};
+use std::{fs, path::PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -484,8 +485,8 @@ impl LibraryState {
     }
 
     /// Merge a legacy import (all six stores). Channels/history/search
-    /// entries de-duplicate by ID; profiles and playlists upsert by ID
-    /// (the legacy files are the migration source of truth); feed videos
+    /// entries de-duplicate by ID; profiles and playlists gain missing
+    /// channels and videos without losing local ones; feed videos
     /// merge into the per-channel cache.
     pub fn merge_import(&mut self, data: crate::importer::ImportData) -> MergeStats {
         let mut stats = MergeStats::default();
@@ -501,9 +502,14 @@ impl LibraryState {
                 stats.history += 1;
             }
         }
+        // A repeat import only adds: what was changed here stays.
         for profile in data.profiles {
             if let Some(existing) = self.profiles.iter_mut().find(|p| p.id == profile.id) {
-                *existing = profile;
+                for id in profile.channel_ids {
+                    if !existing.channel_ids.contains(&id) {
+                        existing.channel_ids.push(id);
+                    }
+                }
             } else {
                 self.profiles.push(profile);
                 stats.profiles += 1;
@@ -511,7 +517,11 @@ impl LibraryState {
         }
         for playlist in data.playlists {
             if let Some(existing) = self.playlists.iter_mut().find(|p| p.id == playlist.id) {
-                *existing = playlist;
+                for video in playlist.videos {
+                    if !existing.videos.iter().any(|v| v.video_id == video.video_id) {
+                        existing.videos.push(video);
+                    }
+                }
             } else {
                 self.playlists.push(playlist);
                 stats.playlists += 1;
@@ -729,36 +739,20 @@ mod library_tests {
 }
 
 pub fn load_library() -> LibraryState {
-    load_json_or_default(&existing_library_path())
+    persist::load(&existing_library_path(), &library_path())
 }
 
 pub fn save_library(library: &LibraryState) -> Result<()> {
-    save_json_atomic(&library_path(), library)
+    persist::save(&library_path(), library)
+}
+
+/// Writes the library off the UI thread.
+pub fn library_writer() -> persist::Writer<LibraryState> {
+    persist::Writer::start(library_path())
 }
 
 pub fn load_settings() -> Settings {
-    let path = existing_settings_path();
-    let Ok(contents) = fs::read(&path) else {
-        return Settings::default();
-    };
-    match serde_json::from_slice(&contents) {
-        Ok(settings) => settings,
-        Err(error) => {
-            // Never silently discard a corrupt settings file: keep it for
-            // manual recovery and tell the user on stderr (egui has no log
-            // pane yet).
-            let backup = path.with_extension("json.corrupt.bak");
-            if let Err(e) = fs::copy(&path, &backup) {
-                eprintln!("veytune: corrupt settings ({error}); backup copy failed: {e}");
-            } else {
-                eprintln!(
-                    "veytune: corrupt settings ({error}); backed up to {} and using defaults",
-                    backup.display()
-                );
-            }
-            Settings::default()
-        }
-    }
+    persist::load(&existing_settings_path(), &settings_path())
 }
 
 fn default_theme() -> String {
@@ -766,80 +760,26 @@ fn default_theme() -> String {
 }
 
 pub fn save_settings(settings: &Settings) -> Result<()> {
-    save_json_atomic(&settings_path(), settings)
+    persist::save(&settings_path(), settings)
 }
 
-fn load_json_or_default<T>(path: &std::path::Path) -> T
-where
-    T: serde::de::DeserializeOwned + Default,
-{
-    let Ok(contents) = fs::read(path) else {
-        return T::default();
-    };
-    serde_json::from_slice(&contents).unwrap_or_else(|error| {
-        // Keep a copy: the next save would otherwise replace the only
-        // copy of the user's data with the empty state.
-        let mut kept = path.with_extension("json.corrupt");
-        let mut n = 1;
-        while kept.exists() {
-            n += 1;
-            kept = path.with_extension(format!("json.corrupt-{n}"));
-        }
-        match fs::copy(path, &kept) {
-            Ok(_) => eprintln!(
-                "veytune: corrupt {} ({error}); using empty state, original saved as {}",
-                path.display(),
-                kept.display()
-            ),
-            Err(copy) => eprintln!(
-                "veytune: corrupt {} ({error}); using empty state (backup failed: {copy})",
-                path.display()
-            ),
-        }
-        T::default()
-    })
-}
+impl Stored for Settings {}
 
-/// Atomic JSON write: serialize to a temp file in the same directory, fsync,
-/// then rename over the destination (atomic on POSIX; backup-and-restore
-/// fallback on Windows where rename cannot replace).
-fn save_json_atomic<T: Serialize>(path: &std::path::Path, value: &T) -> Result<()> {
-    let parent = path.parent().context("path has no parent directory")?;
-    fs::create_dir_all(parent).context("could not create the config directory")?;
-
-    let serialized = serde_json::to_vec_pretty(value).context("could not serialize")?;
-    let temporary = path.with_extension("json.tmp");
-    {
-        let mut file = fs::File::create(&temporary).context("could not write temporary file")?;
-        file.write_all(&serialized)
-            .context("could not write temporary file")?;
-        // Flush to stable storage before rename so a crash/power loss cannot
-        // leave a zero-length file at the destination.
-        file.sync_all().context("could not sync temporary file")?;
-    }
-
-    match fs::rename(&temporary, path) {
-        Ok(()) => Ok(()),
-        Err(first_error) if path.exists() => {
-            let backup = path.with_extension("json.bak");
-            if backup.exists() {
-                fs::remove_file(&backup).context("could not remove an old backup")?;
-            }
-            fs::rename(path, &backup).context("could not back up existing file")?;
-            match fs::rename(&temporary, path) {
-                Ok(()) => {
-                    let _ = fs::remove_file(backup);
-                    Ok(())
-                }
-                Err(replace_error) => {
-                    let _ = fs::rename(&backup, path);
-                    Err(replace_error).context(format!(
-                        "could not replace file after initial error: {first_error}"
-                    ))
-                }
-            }
+impl Stored for LibraryState {
+    fn normalize(&mut self) {
+        self.history
+            .sort_by_key(|h| std::cmp::Reverse(h.time_watched));
+        self.history.truncate(500);
+        self.search_history
+            .sort_by_key(|e| std::cmp::Reverse(e.last_updated_at));
+        self.search_history.truncate(100);
+        self.community_posts
+            .sort_by_key(|p| std::cmp::Reverse(p.published_ms.unwrap_or(0)));
+        self.community_posts.truncate(500);
+        for videos in self.feed_cache.values_mut() {
+            videos.sort_by_key(|v| std::cmp::Reverse(v.published.unwrap_or(0)));
+            videos.truncate(50);
         }
-        Err(error) => Err(error).context("could not atomically replace file"),
     }
 }
 
@@ -883,24 +823,10 @@ mod tests {
 
         let stats = library.merge_import(data.clone());
         assert_eq!((stats.channels, stats.profiles, stats.playlists), (1, 1, 1));
-        // Second import of the same data adds nothing new (upserts win).
+        // Second import of the same data adds nothing new .
         let stats = library.merge_import(data);
         assert_eq!((stats.channels, stats.profiles, stats.playlists), (0, 0, 0));
         assert_eq!(library.schema_version, 2);
-    }
-
-    #[test]
-    fn corrupt_state_is_preserved_before_defaults_are_used() {
-        let dir = std::env::temp_dir().join(format!("veytune-corrupt-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("library.json");
-        fs::write(&path, b"{not json").unwrap();
-        let loaded: LibraryState = load_json_or_default(&path);
-        assert!(loaded.subscriptions.is_empty());
-        save_json_atomic(&path, &loaded).unwrap();
-        let kept = fs::read(dir.join("library.json.corrupt")).unwrap();
-        assert_eq!(kept, b"{not json");
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -916,5 +842,36 @@ mod tests {
         lib.add_to_profiles("UC1", "music");
         let ids: Vec<_> = lib.profiles.iter().map(|p| p.channel_ids.len()).collect();
         assert_eq!(ids, [1, 1, 0]);
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+    use crate::model::PlaylistVideo;
+
+    #[test]
+    fn repeat_import_keeps_videos_added_here() {
+        let playlist = |video: &str| Playlist {
+            id: "favorites".into(),
+            videos: vec![PlaylistVideo {
+                video_id: video.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut library = LibraryState::default();
+        library.playlists.push(playlist("added_here"));
+        let data = crate::importer::ImportData {
+            playlists: vec![playlist("legacy")],
+            ..Default::default()
+        };
+        library.merge_import(data);
+        let ids: Vec<_> = library.playlists[0]
+            .videos
+            .iter()
+            .map(|v| v.video_id.as_str())
+            .collect();
+        assert_eq!(ids, ["added_here", "legacy"]);
     }
 }

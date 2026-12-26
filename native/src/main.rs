@@ -4,6 +4,7 @@ mod feed;
 mod importer;
 mod invidious;
 mod model;
+mod persist;
 mod player;
 mod posts;
 mod proxy;

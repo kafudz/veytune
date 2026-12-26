@@ -256,13 +256,17 @@ impl Video {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DownloadEvent {
     pub task_id: u64,
     pub progress: Option<f32>,
     pub message: String,
     pub finished: bool,
     pub failed: bool,
+    /// Where yt-dlp intends to put the file, once known.
+    pub planned: Option<String>,
+    /// The finished file, once it is in place.
+    pub saved: Option<String>,
 }
 
 #[cfg(test)]

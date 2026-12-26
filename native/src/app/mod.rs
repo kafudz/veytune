@@ -240,6 +240,13 @@ struct DownloadTask {
     cancel: Arc<AtomicBool>,
     /// Delete the files once the worker reports it has stopped.
     delete_requested: bool,
+    /// What the saved list keeps about this task.
+    key: String,
+    url: String,
+    planned: Option<String>,
+    saved: Option<String>,
+    /// Process that runs (or ran) the download.
+    owner: u32,
 }
 
 /// A search worker reply: `(generation, results)`.
@@ -341,6 +348,40 @@ struct PlayerSession {
     last_saved_progress: f64,
     /// (start seconds, title), as mpv reports them for the loaded file.
     chapters: Vec<(f64, String)>,
+    /// Control socket, removed when the session ends.
+    ipc: Option<PathBuf>,
+}
+
+impl Drop for VeytuneApp {
+    /// Also covers teardown paths that never reach `on_exit`.
+    fn drop(&mut self) {
+        self.flush_library();
+    }
+}
+
+/// Textures kept in memory: comfortably more than any screen shows.
+const MAX_THUMBNAILS: usize = 600;
+const THUMB_RETRY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// A list row that is only laid out near the screen. Off screen it takes
+/// the height it had last time. Returns whether it was drawn.
+pub(super) fn lazy_row(
+    ui: &mut egui::Ui,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    draw: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let id = ui.scope_id().with(key);
+    if let Some(height) = ui.data(|data| data.get_temp::<f32>(id)) {
+        let size = egui::Vec2::new(ui.available_width(), height);
+        let rect = egui::Rect::from_min_size(ui.cursor().min, size);
+        if !ui.clip_rect().expand(200.0).intersects(rect) {
+            ui.allocate_space(size);
+            return false;
+        }
+    }
+    let height = ui.scope(draw).response.rect.height();
+    ui.data_mut(|data| data.insert_temp(id, height));
+    true
 }
 
 /// Thumbnail hosts we are willing to fetch from (HTTPS only; the fetch
@@ -679,9 +720,12 @@ pub struct VeytuneApp {
     busy: bool,
     status_message: String,
     error_message: Option<String>,
+    /// Failed video and position, offered as Retry in the error bar.
+    retry: Option<(Video, f64)>,
     /// Subscriptions + history (native `library.json`, legacy-imported or
     /// recorded locally when a video is played).
     library: LibraryState,
+    library_writer: Option<crate::persist::Writer<LibraryState>>,
     /// Cached media-file listing for the Library tab. Refreshing this on
     /// every egui frame (the previous behaviour) meant a `read_dir` +
     /// sort + allocations 60×/second; it only changes on refresh events.
@@ -753,7 +797,11 @@ pub struct VeytuneApp {
     /// A theme change not yet written to the settings file.
     theme_unsaved: bool,
     thumb_loading: std::collections::HashSet<String>,
-    thumb_failed: std::collections::HashSet<String>,
+    thumb_failed: std::collections::HashMap<String, std::time::Instant>,
+    /// Loaded thumbnails, oldest first, for eviction.
+    thumb_order: std::collections::VecDeque<String>,
+    /// Community posts shown so far ("Show more" raises it).
+    posts_shown: usize,
     thumb_sender: Sender<(String, Result<egui::ColorImage, String>)>,
     thumb_receiver: Receiver<(String, Result<egui::ColorImage, String>)>,
     /// Picture-in-picture mode (X11 embed floating window).
@@ -857,12 +905,20 @@ fn normalize_address_input(raw: &str) -> Option<String> {
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     };
-    // Bare video ID (require a digit/_/-/uppercase so plain 11-letter
-    // words still search as text).
-    if is_id(t)
-        && t.bytes()
-            .any(|b| b.is_ascii_digit() || b == b'_' || b == b'-' || b.is_ascii_uppercase())
-    {
+    // Bare video ID. IDs look random (mixed case with digits, or several
+    // lower-to-upper turns); "Programming" or "PlayStation" must search.
+    let looks_random = || {
+        let has = |test: fn(&u8) -> bool| t.bytes().any(|b| test(&b));
+        let turns = t
+            .as_bytes()
+            .windows(2)
+            .filter(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
+            .count();
+        has(u8::is_ascii_lowercase)
+            && has(u8::is_ascii_uppercase)
+            && (has(u8::is_ascii_digit) || turns >= 2)
+    };
+    if is_id(t) && looks_random() {
         return Some(format!("https://www.youtube.com/watch?v={t}"));
     }
     let stripped = t
@@ -1094,16 +1150,18 @@ impl VeytuneApp {
             download_receiver,
             version_receiver: Some(version_rx),
             version_checked: false,
-            downloads: Vec::new(),
-            next_task_id: 1,
+            downloads: downloads::load_tasks(),
+            next_task_id: 1_000_000,
             settings,
             download_directory_edit,
             current_tab: Tab::Search,
             busy: false,
             status_message: "Ready".to_owned(),
             error_message: None,
+            retry: None,
             library_files: Vec::new(),
             library,
+            library_writer: None,
             import_receiver: None,
             feed_receiver: None,
             feed_cancel: None,
@@ -1154,7 +1212,9 @@ impl VeytuneApp {
             },
             theme_unsaved: false,
             thumb_loading: std::collections::HashSet::new(),
-            thumb_failed: std::collections::HashSet::new(),
+            thumb_failed: std::collections::HashMap::new(),
+            thumb_order: std::collections::VecDeque::new(),
+            posts_shown: 50,
             thumb_sender: thumb_tx,
             thumb_receiver: thumb_rx,
             pip: false,
@@ -1245,9 +1305,7 @@ impl VeytuneApp {
             },
         );
         self.library.history.truncate(500);
-        if let Err(error) = storage::save_library(&self.library) {
-            eprintln!("veytune: could not persist history: {error}");
-        }
+        self.save_library_best_effort();
     }
 
     fn start_search(&mut self) {
@@ -1285,14 +1343,21 @@ impl VeytuneApp {
         self.workers.spawn(move || {
             // Addresses (bare or scheme-ful) resolve through video_info
             // instead of being treated as search text.
+            let search = || match &invidious {
+                Some(instance) => crate::invidious::search(instance, &query, 20),
+                None => ytdlp.search_with_cancel(&query, 20, &search_cancel),
+            };
             let result = if let Some(url) = &address {
-                ytdlp
-                    .video_info_with_cancel(url, &search_cancel)
-                    .map(|video| vec![video])
-            } else if let Some(instance) = &invidious {
-                crate::invidious::search(instance, &query, 20)
+                match ytdlp.video_info_with_cancel(url, &search_cancel) {
+                    Ok(video) => Ok(vec![video]),
+                    // A bare word that only looked like a video ID.
+                    Err(_) if !query.contains('/') && !search_cancel.load(Ordering::Relaxed) => {
+                        search()
+                    }
+                    Err(error) => Err(error),
+                }
             } else {
-                ytdlp.search_with_cancel(&query, 20, &search_cancel)
+                search()
             }
             .map_err(|error| error.to_string());
             let _ = sender.send((generation, result));
@@ -1326,9 +1391,17 @@ impl VeytuneApp {
         self.error_message = None;
     }
 
+    /// Queue a snapshot for the writer thread. Failures show in the error bar.
     fn save_library_best_effort(&mut self) {
-        if let Err(error) = storage::save_library(&self.library) {
-            eprintln!("veytune: could not persist library: {error}");
+        self.library_writer
+            .get_or_insert_with(storage::library_writer)
+            .write(self.library.clone());
+    }
+
+    /// Block until queued library changes are on disk.
+    fn flush_library(&mut self) {
+        if let Some(writer) = self.library_writer.take() {
+            writer.finish();
         }
     }
 
@@ -1398,7 +1471,7 @@ impl VeytuneApp {
                 return;
             }
         }
-        match std::fs::write(&path, contents) {
+        match crate::persist::write_atomic(&path, contents.as_bytes()) {
             Ok(()) => {
                 let msg = format!(
                     "Exported {} subscriptions to {}",
@@ -1423,7 +1496,16 @@ impl VeytuneApp {
             return;
         }
         let path = PathBuf::from(&path_str);
-        let contents = match std::fs::read_to_string(&path) {
+        // Subscription lists are tiny; refuse anything that is not.
+        const MAX_BYTES: u64 = 5 * 1024 * 1024;
+        let read = std::fs::metadata(&path).and_then(|meta| {
+            if meta.is_file() && meta.len() <= MAX_BYTES {
+                std::fs::read_to_string(&path)
+            } else {
+                Err(std::io::Error::other("not a file of at most 5 MB"))
+            }
+        });
+        let contents = match read {
             Ok(contents) => contents,
             Err(error) => {
                 self.error_message = Some(format!("Could not read {}: {error}", path.display()));
@@ -1463,7 +1545,7 @@ impl VeytuneApp {
             self.library
                 .add_to_profiles(&channel_id, &self.settings.active_profile);
             self.save_library_best_effort();
-            self.status_message = "Subscribed".to_owned();
+            self.notify("Subscribed".to_owned());
         }
     }
 
@@ -1567,6 +1649,11 @@ impl VeytuneApp {
     fn next_posts_job(&mut self) {
         let Some(channel_id) = self.posts_queue.pop_front() else {
             self.posts_status = match self.posts_failed {
+                // Every request succeeding yet nothing parsing is suspicious.
+                0 if self.posts_found == 0 && self.active_channel_ids().len() >= 5 => {
+                    "No posts found in any channel. YouTube may have changed its page format."
+                        .to_owned()
+                }
                 0 => format!("Updated: {} posts read", self.posts_found),
                 n => format!(
                     "{} posts read, {n} channels failed: {}",
@@ -1639,12 +1726,16 @@ impl VeytuneApp {
             if url.is_empty()
                 || self.thumbnails.contains_key(video_id)
                 || self.thumb_loading.contains(video_id)
-                || self.thumb_failed.contains(video_id)
+                || self
+                    .thumb_failed
+                    .get(video_id)
+                    .is_some_and(|at| at.elapsed() < THUMB_RETRY)
             {
                 continue;
             }
             if !valid_thumbnail_url(url) {
-                self.thumb_failed.insert(video_id.clone());
+                self.thumb_failed
+                    .insert(video_id.clone(), std::time::Instant::now());
                 continue;
             }
             self.thumb_loading.insert(video_id.clone());
@@ -1682,11 +1773,25 @@ impl VeytuneApp {
                         image,
                         egui::TextureOptions::LINEAR,
                     );
-                    self.thumbnails.insert(video_id, (texture, size));
+                    self.thumb_failed.remove(&video_id);
+                    if self
+                        .thumbnails
+                        .insert(video_id.clone(), (texture, size))
+                        .is_none()
+                    {
+                        self.thumb_order.push_back(video_id);
+                    }
+                    // Evicted pictures reload from the disk cache when seen.
+                    while self.thumb_order.len() > MAX_THUMBNAILS {
+                        if let Some(oldest) = self.thumb_order.pop_front() {
+                            self.thumbnails.remove(&oldest);
+                        }
+                    }
                 }
                 Err(error) => {
                     eprintln!("veytune: thumbnail fetch failed for {video_id}: {error}");
-                    self.thumb_failed.insert(video_id);
+                    self.thumb_failed
+                        .insert(video_id, std::time::Instant::now());
                 }
             }
         }
@@ -1698,9 +1803,11 @@ impl VeytuneApp {
     /// Open another app window as a separate process (each window is
     /// a full instance with its own player/embed; egui immediate
     /// viewports crash winit's X11 close path, observed in testing).
-    /// Settings/library files are shared: simultaneous saves from two
-    /// windows are last-writer-wins.
+    /// Settings/library files are shared; saves are locked and merged
+    /// (see `persist`).
     pub(crate) fn spawn_new_window(&mut self, args: &[String]) {
+        // The new window reads the library from disk.
+        self.flush_library();
         let exe = match std::env::current_exe() {
             Ok(exe) => exe,
             Err(error) => {
@@ -1886,6 +1993,9 @@ mod tests {
         assert_eq!(n("rust programming"), None);
         assert_eq!(n("hello"), None);
         assert_eq!(n(""), None);
+        for word in ["Programming", "PlayStation", "lofi-hiphop", "windows-xp2"] {
+            assert_eq!(n(word), None, "{word}");
+        }
     }
 
     #[test]

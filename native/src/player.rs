@@ -31,6 +31,10 @@ pub enum PlayerEvent {
     Property { name: String, value: Value },
     /// Playback reached the end of the current file.
     Ended,
+    /// mpv could not play the file (extraction, network or format error).
+    Failed(String),
+    /// The IPC socket never became available.
+    ConnectFailed,
     /// The IPC connection closed (mpv exited or was stopped).
     Disconnected,
 }
@@ -40,8 +44,8 @@ pub enum PlayerEvent {
 /// `join_threads` (used at shutdown) waits — bounded — for both to finish.
 pub struct PlayerHandle {
     commands: Option<Sender<String>>,
-    reader: Option<thread::JoinHandle<()>>,
-    writer: Option<thread::JoinHandle<()>>,
+    /// Connects, writes commands and owns the reader thread.
+    io: Option<thread::JoinHandle<()>>,
 }
 
 impl PlayerHandle {
@@ -57,19 +61,12 @@ impl PlayerHandle {
     pub fn join_threads(mut self, timeout: std::time::Duration) {
         self.commands = None;
         let deadline = std::time::Instant::now() + timeout;
-        for handle in [self.reader.take(), self.writer.take()]
-            .into_iter()
-            .flatten()
-        {
-            loop {
-                if handle.is_finished() {
-                    let _ = handle.join();
-                    break;
-                }
-                if std::time::Instant::now() >= deadline {
-                    break;
-                }
+        if let Some(handle) = self.io.take() {
+            while !handle.is_finished() && std::time::Instant::now() < deadline {
                 thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
             }
         }
     }
@@ -133,6 +130,15 @@ pub fn parse_event_line(line: &str) -> Option<PlayerEvent> {
             // reason: eof | stop | quit | error | redirect
             match value.get("reason").and_then(Value::as_str) {
                 Some("eof") => Some(PlayerEvent::Ended),
+                Some("error") => Some(PlayerEvent::Failed(
+                    value
+                        .get("file_error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown error")
+                        .chars()
+                        .take(200)
+                        .collect(),
+                )),
                 _ => None,
             }
         }
@@ -140,73 +146,21 @@ pub fn parse_event_line(line: &str) -> Option<PlayerEvent> {
     }
 }
 
-/// Connect to a running mpv's IPC socket, send the initial `loadfile` and
-/// property observers, and spawn reader/writer threads.
-/// Returns the handle plus the event receiver for the UI thread.
+/// Connect to a starting mpv's IPC socket, send `loadfile` and the property
+/// observers. Returns at once: commands queue until the socket is up, and
+/// `ConnectFailed` is reported if it never is.
 #[cfg(unix)]
 pub fn connect(
     ipc_path: &Path,
     initial_url: &str,
 ) -> anyhow::Result<(PlayerHandle, Receiver<PlayerEvent>)> {
-    use anyhow::Context;
-    use std::os::unix::net::UnixStream;
-
-    // mpv creates the socket shortly after launch; retry briefly.
-    let mut stream = None;
-    for _ in 0..40 {
-        match UnixStream::connect(ipc_path) {
-            Ok(s) => {
-                stream = Some(s);
-                break;
-            }
-            Err(_) => thread::sleep(std::time::Duration::from_millis(50)),
-        }
-    }
-    let stream = stream.context("could not connect to mpv IPC socket")?;
-    let writer_stream = stream
-        .try_clone()
-        .context("could not clone mpv IPC stream")?;
-
     let (cmd_tx, cmd_rx) = mpsc::channel::<String>();
     let (event_tx, event_rx) = mpsc::channel::<PlayerEvent>();
-
-    // Writer thread: owns the write half, drains the command channel.
-    let writer = thread::spawn(move || {
-        let mut writer = writer_stream;
-        for line in cmd_rx {
-            if writer.write_all(line.as_bytes()).is_err() || writer.write_all(b"\n").is_err() {
-                break;
-            }
-            let _ = writer.flush();
-        }
-    });
-
-    // Reader thread: owns the read half, forwards parsed events.
-    let reader_tx = event_tx.clone();
-    let reader = thread::spawn(move || {
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    if let Some(event) = parse_event_line(line.trim()) {
-                        if reader_tx.send(event).is_err() {
-                            break;
-                        }
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        let _ = reader_tx.send(PlayerEvent::Disconnected);
-    });
-
+    let path = ipc_path.to_owned();
+    let io = thread::spawn(move || run_ipc(&path, cmd_rx, event_tx));
     let handle = PlayerHandle {
         commands: Some(cmd_tx),
-        reader: Some(reader),
-        writer: Some(writer),
+        io: Some(io),
     };
     handle.loadfile(initial_url);
     for (id, name) in [
@@ -224,12 +178,83 @@ pub fn connect(
     Ok((handle, event_rx))
 }
 
+#[cfg(unix)]
+fn run_ipc(path: &Path, commands: Receiver<String>, events: Sender<PlayerEvent>) {
+    use std::os::unix::net::UnixStream;
+
+    // mpv creates the socket shortly after launch; retry for up to 5 s.
+    let streams = (0..100).find_map(|_| {
+        let streams = UnixStream::connect(path).and_then(|s| Ok((s.try_clone()?, s)));
+        if streams.is_err() {
+            thread::sleep(std::time::Duration::from_millis(50));
+        }
+        streams.ok()
+    });
+    let Some((mut writer, stream)) = streams else {
+        let _ = events.send(PlayerEvent::ConnectFailed);
+        return;
+    };
+
+    // Reader thread: owns the read half, forwards parsed events.
+    let reader = thread::spawn(move || {
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if let Some(event) = parse_event_line(line.trim()) {
+                        if events.send(event).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let _ = events.send(PlayerEvent::Disconnected);
+    });
+
+    for line in commands {
+        if writer.write_all(line.as_bytes()).is_err() || writer.write_all(b"\n").is_err() {
+            break;
+        }
+        let _ = writer.flush();
+    }
+    let _ = reader.join();
+}
+
 #[cfg(not(unix))]
 pub fn connect(
     _ipc_path: &Path,
     _initial_url: &str,
 ) -> anyhow::Result<(PlayerHandle, Receiver<PlayerEvent>)> {
     anyhow::bail!("mpv IPC control is not available on this platform")
+}
+
+/// Whether keyboard focus is on our window, the video surface (also while
+/// it floats as PiP) or one of their descendants. The key state polled from
+/// X is global, so keys typed into other applications must be ignored.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn focus_is_ours(
+    conn: &impl x11rb::protocol::xproto::ConnectionExt,
+    parent: u32,
+    child: u32,
+) -> bool {
+    let Some(focus) = conn.get_input_focus().ok().and_then(|c| c.reply().ok()) else {
+        return false;
+    };
+    let mut window = focus.focus;
+    for _ in 0..16 {
+        if window == parent || window == child {
+            return true;
+        }
+        match conn.query_tree(window).ok().and_then(|c| c.reply().ok()) {
+            Some(tree) if tree.parent != 0 => window = tree.parent,
+            _ => break,
+        }
+    }
+    false
 }
 
 /// An X11 child window of our top-level window, used as mpv's `--wid`
@@ -447,7 +472,7 @@ impl X11Embed {
                 let mut last_size: Option<(u16, u16)> = None;
                 let mut poll_button_down = false;
                 while shared.alive.load(Relaxed) {
-                    if shared.in_fullscreen.load(Relaxed) {
+                    if shared.in_fullscreen.load(Relaxed) && focus_is_ours(&conn, parent, child) {
                         if let Some(kc) = esc_keycode {
                             if let Ok(cookie) = conn.query_keymap() {
                                 if let Ok(reply) = cookie.reply() {
@@ -466,7 +491,10 @@ impl X11Embed {
                     // QueryPointer reports physical pointer position and
                     // button state regardless of shapes, masks, focus, or
                     // grabs, so drags work everywhere.
-                    if shared.pip.load(Relaxed) && shared.q_poll_enabled.load(Relaxed) {
+                    if shared.pip.load(Relaxed)
+                        && shared.q_poll_enabled.load(Relaxed)
+                        && focus_is_ours(&conn, parent, child)
+                    {
                         if let Some(kc) = q_keycode {
                             if let Ok(cookie) = conn.query_keymap() {
                                 if let Ok(reply) = cookie.reply() {

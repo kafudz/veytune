@@ -487,7 +487,7 @@ impl VeytuneApp {
                         .to_owned();
                     match storage::save_settings(&self.settings) {
                         Ok(()) => {
-                            self.status_message = "Settings saved".to_owned();
+                            self.notify("Settings saved".to_owned());
                             self.error_message = None;
                         }
                         Err(error) => self.error_message = Some(error.to_string()),
@@ -582,7 +582,7 @@ impl VeytuneApp {
             if ui.button("Save proxy").clicked() {
                 match storage::save_settings(&self.settings) {
                     Ok(()) => {
-                        self.status_message = "Saved. Restart Veytune to apply".to_owned();
+                        self.notify("Saved. Restart Veytune to apply".to_owned());
                         self.error_message = None;
                     }
                     Err(error) => self.error_message = Some(error.to_string()),
