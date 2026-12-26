@@ -161,6 +161,10 @@ impl VeytuneApp {
         command
             .arg("--no-config")
             .arg("--ytdl=yes")
+            // The same JavaScript runtime as our own yt-dlp calls. mpv does
+            // not keep the order of separate options, and clearing the list
+            // must come first: the second flag travels as the first's value.
+            .arg("--ytdl-raw-options-append=no-js-runtimes=--js-runtimes=quickjs")
             // Hardware decode where available (VA-API/QSV on Intel Linux).
             // `auto-safe` refuses hwdec paths mpv deems broken instead of
             // failing playback outright.

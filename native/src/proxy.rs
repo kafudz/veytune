@@ -1,6 +1,6 @@
 //! External HTTP proxy, set once at startup through the environment so that
 //! everything that opens a connection picks it up: yt-dlp, curl, mpv/ffmpeg
-//! and the built-in youtubei.js.
+//! and the community posts fetch.
 
 /// An address nothing listens on. Used when the proxy is switched on but
 /// unusable, so that traffic fails instead of going out directly.

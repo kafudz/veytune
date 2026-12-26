@@ -30,7 +30,6 @@ Each window is a separate process with its own player. Windows share the setting
 
 - Thumbnails cached on disk for three days, fetched in batches
 - Optional external HTTP proxy for all traffic (Settings, applied at restart)
-- Optional lighter subscription refresh through the built-in youtubei.js (Settings), with yt-dlp as fallback
 - Home has Videos, Shorts, Live and Posts tabs for your subscriptions
 - A channel page has Videos, Shorts, Live and Posts tabs
 - Hindi (Devanagari) text is shaped correctly, with a bundled font
@@ -42,7 +41,7 @@ Each window is a separate process with its own player. Windows share the setting
 
 - Watch videos without ads, via mpv's yt-dlp hook (H.264-preferred format selection with hardware decode where available, e.g. VA-API/QSV on Intel iGPUs)
 - Search YouTube or paste a video URL; metadata includes chapters and caption tracks when available
-- Embedded youtubei.js backend by default (browser bundle run in-process via Deno/V8; searches, URL resolution, and comments with automatic yt-dlp fallback, and fetches allowlisted to YouTube hosts); build with `--no-default-features` for a slim yt-dlp-only binary
+- YouTube's JavaScript is run by [QuickJS](https://quickjs-ng.github.io/quickjs/) through yt-dlp; Deno is not used
 - Background downloads with progress and cancellation, plus per-download delete and delete-finished; optional SponsorBlock segment marking (`--sponsorblock-mark`)
 - Subscriptions without an account: subscribe/unsubscribe in-app, a feed view backed by a persistent cache with on-demand refresh (one yt-dlp call per channel), and subscription export/import (OPML, YouTube JSON, CSV, NewPipe JSON, Veytune DB)
 - Profiles (imported, switchable — they filter the feed), playlists (imported plus create/rename/delete, add videos with “+ List”), watch history (recorded locally, including playback position), search history, and community posts from your subscriptions (fetched live, newest first)
@@ -58,7 +57,7 @@ Veytune is a staged rewrite and is **not yet at feature parity** with upstream F
 |---|---|
 | Watch videos without ads | ✅ via mpv |
 | No Google tracking (no cookies/JS session) | ✅ |
-| Built-in extractor (youtubei.js) | ✅ embedded youtubei.js (default) with yt-dlp fallback |
+| Built-in extractor (youtubei.js) | ❌ yt-dlp with QuickJS instead |
 | Invidious API backend | ✅ opt-in per-instance (search + feed) |
 | Subscribe without an account | ✅ + feed refresh |
 | External proxy (e.g. Tor) | ✅ optional HTTP proxy in Settings (applied at restart) |
@@ -78,8 +77,8 @@ Veytune is a staged rewrite and is **not yet at feature parity** with upstream F
 | Keyboard shortcuts | ◐ Esc cancels search/refresh |
 | Family-friendly filter | ❌ |
 | Distraction-free settings | ❌ |
-| Comments | ✅ top comments on Watch page (embedded backend or yt-dlp) |
-| Channel posts | ✅ Fetched from subscribed channels, newest first (embedded JS builds) |
+| Comments | ✅ top comments on Watch page (yt-dlp) |
+| Channel posts | ✅ Fetched from subscribed channels, newest first |
 | Captions | ✅ selectable preference (`--sub-lang`); rendering is mpv's |
 | Integrated player with watch progress | ✅ controls + progress; video embedded in-window on X11 |
 
@@ -87,7 +86,7 @@ See [`native/MIGRATION_STATUS.md`](native/MIGRATION_STATUS.md) for the component
 
 ## Install
 
-Runtime dependencies: `yt-dlp`, `mpv`, `ffmpeg` (recommended for merging streams), plus `curl` (thumbnail fetching) and a system DejaVu font for sidebar icon glyphs.
+Runtime dependencies: `yt-dlp`, QuickJS (`qjs`, Arch package `quickjs-ng`), `mpv`, `ffmpeg` (recommended for merging streams), plus `curl` (thumbnail fetching) and a system DejaVu font for sidebar icon glyphs.
 
 ### Arch Linux
 
@@ -116,7 +115,7 @@ These install the `veytune` binary, desktop entry, and icon. They do **not** rep
 
 ```sh
 # Building needs Rust 1.95 or newer.
-sudo pacman -S --needed rust cargo yt-dlp mpv ffmpeg curl   # Arch example
+sudo pacman -S --needed rust cargo yt-dlp quickjs-ng mpv ffmpeg curl   # Arch example
 cd native
 cargo build --release
 ./target/release/veytune

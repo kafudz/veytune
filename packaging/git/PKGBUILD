@@ -23,19 +23,16 @@ depends=(
   'libxrandr'
   'mpv'
   'wayland'
-  'yt-dlp'
+  'yt-dlp' 'quickjs-ng'
 )
 makedepends=('cargo' 'git')
 provides=('veytune')
 optdepends=('noto-fonts: default UI font'
             'noto-fonts-cjk: CJK fallback font (second loaded)'
-            'ttf-dejavu: fallback font for sidebar icon glyphs'
-            'deno: JS runtime yt-dlp uses for YouTube challenge solving (recommended)')
+            'ttf-dejavu: fallback font for sidebar icon glyphs')
 conflicts=('veytune' 'veytune-local')
 # The Cargo release profile already strips the binary.
-# !lto: makepkg would append -flto=auto to CFLAGS, making aws-lc-sys's
-# C objects GCC LTO bitcode that rust-lld cannot link (undefined
-# aws_lc_* symbols). The Rust side already uses thin LTO via Cargo.
+# !lto: Cargo does its own thin LTO.
 options=('!strip' '!debug' '!lto')
 source=("veytune::git+$url.git#branch=main")
 sha256sums=('SKIP')

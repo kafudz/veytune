@@ -246,7 +246,7 @@ struct DownloadTask {
 type SearchReply = (u64, Result<Vec<Video>, String>);
 
 /// A feed-refresh worker reply: `(generation, channel_id, videos)`.
-use crate::ytjs::FeedReply;
+use crate::feed::FeedReply;
 
 /// One persistent, IPC-controlled mpv process plus its playback state.
 /// The video surface is mpv's own window; transport controls and progress
@@ -690,8 +690,6 @@ pub struct VeytuneApp {
     /// Feed-refresh worker replies: `(generation, channel_id, result)`.
     feed_receiver: Option<Receiver<FeedReply>>,
     feed_cancel: Option<Arc<AtomicBool>>,
-    /// Channels the built-in refresh passed on to yt-dlp.
-    feed_fallbacks: Arc<std::sync::atomic::AtomicUsize>,
     feed_generation: u64,
     feed_status: String,
     feed_done: usize,
@@ -742,7 +740,7 @@ pub struct VeytuneApp {
     channel_live: Option<Vec<Video>>,
     channel_list_receiver: Option<(ChannelTab, ChannelReceiver)>,
     channel_posts: Option<Result<Vec<crate::model::CommunityPost>, String>>,
-    channel_posts_receiver: Option<Receiver<crate::ytjs::PostsReply>>,
+    channel_posts_receiver: Option<Receiver<crate::posts::PostsReply>>,
     /// Channel pictures learnt this session, by channel ID.
     channel_avatars: std::collections::HashMap<String, String>,
     avatar_receiver: Option<Receiver<(String, Option<String>)>>,
@@ -770,12 +768,10 @@ pub struct VeytuneApp {
     dearrow_state: Option<(String, crate::dearrow::Branding)>,
     comments_sender: Sender<(String, Result<Vec<crate::model::Comment>, String>)>,
     comments_receiver: Receiver<(String, Result<Vec<crate::model::Comment>, String>)>,
-    /// Job sender for the embedded-JS (youtubei.js) worker thread.
-    ytjs_sender: Sender<crate::ytjs::YtJsJob>,
     /// Channels still to read in the running posts refresh, one job at a
     /// time so searches can run in between.
     posts_queue: std::collections::VecDeque<String>,
-    posts_receiver: Option<Receiver<crate::ytjs::PostsReply>>,
+    posts_receiver: Option<Receiver<crate::posts::PostsReply>>,
     posts_requested: bool,
     /// Which tab of the Home page is showing.
     home_tab: Tab,
@@ -1072,7 +1068,6 @@ impl VeytuneApp {
         let (thumb_tx, thumb_rx) = mpsc::channel();
         let (dearrow_tx, dearrow_rx) = mpsc::channel();
         let (comments_tx, comments_rx) = mpsc::channel();
-        let (ytjs_tx, ytjs_rx) = mpsc::channel();
         let download_directory_edit = settings.download_directory.clone();
         let invidious_instance_edit = settings.invidious_instance.clone();
         let (download_sender, download_receiver) = mpsc::channel();
@@ -1084,10 +1079,6 @@ impl VeytuneApp {
             let result = version_probe.version().map_err(|error| error.to_string());
             let _ = version_tx.send(result);
         });
-        // Embedded-JS worker (Setting, on by default):
-        // owns the rustyscript runtime lazily on first job and falls
-        // back to yt-dlp per job on any failure.
-        workers.spawn(move || crate::ytjs::run_worker(ytjs_rx));
 
         let library = storage::load_library();
 
@@ -1116,7 +1107,6 @@ impl VeytuneApp {
             import_receiver: None,
             feed_receiver: None,
             feed_cancel: None,
-            feed_fallbacks: Arc::default(),
             feed_generation: 0,
             feed_status: String::new(),
             feed_done: 0,
@@ -1174,7 +1164,6 @@ impl VeytuneApp {
             dearrow_state: None,
             comments_sender: comments_tx,
             comments_receiver: comments_rx,
-            ytjs_sender: ytjs_tx,
             posts_queue: std::collections::VecDeque::new(),
             posts_receiver: None,
             posts_requested: false,
@@ -1293,34 +1282,21 @@ impl VeytuneApp {
         }
         let search_cancel = Arc::new(AtomicBool::new(false));
         self.search_cancel = Some(search_cancel.clone());
-        if self.settings.ytjs_enabled && invidious.is_none() {
-            // Embedded-JS backend; the worker falls back
-            // to yt-dlp itself on any failure.
-            let _ = self.ytjs_sender.send(crate::ytjs::YtJsJob::Search {
-                generation,
-                query: query.clone(),
-                url: address.clone(),
-                cancel: search_cancel.clone(),
-                ytdlp: self.ytdlp.clone(),
-                reply: sender,
-            });
-        } else {
-            self.workers.spawn(move || {
-                // Addresses (bare or scheme-ful) resolve through video_info
-                // instead of being treated as search text.
-                let result = if let Some(url) = &address {
-                    ytdlp
-                        .video_info_with_cancel(url, &search_cancel)
-                        .map(|video| vec![video])
-                } else if let Some(instance) = &invidious {
-                    crate::invidious::search(instance, &query, 20)
-                } else {
-                    ytdlp.search_with_cancel(&query, 20, &search_cancel)
-                }
-                .map_err(|error| error.to_string());
-                let _ = sender.send((generation, result));
-            });
-        }
+        self.workers.spawn(move || {
+            // Addresses (bare or scheme-ful) resolve through video_info
+            // instead of being treated as search text.
+            let result = if let Some(url) = &address {
+                ytdlp
+                    .video_info_with_cancel(url, &search_cancel)
+                    .map(|video| vec![video])
+            } else if let Some(instance) = &invidious {
+                crate::invidious::search(instance, &query, 20)
+            } else {
+                ytdlp.search_with_cancel(&query, 20, &search_cancel)
+            }
+            .map_err(|error| error.to_string());
+            let _ = sender.send((generation, result));
+        });
         self.search_receiver = Some(receiver);
         self.busy = true;
         self.error_message = None;
@@ -1581,10 +1557,6 @@ impl VeytuneApp {
         if self.posts_receiver.is_some() {
             return;
         }
-        if !self.settings.ytjs_enabled {
-            self.posts_status = "Turn on the embedded JS backend in Settings to fetch posts".into();
-            return;
-        }
         self.posts_queue = self.active_channel_ids().into_iter().collect();
         self.posts_failed = 0;
         self.posts_found = 0;
@@ -1607,9 +1579,10 @@ impl VeytuneApp {
         self.posts_status = format!("Fetching posts… {} left", self.posts_queue.len() + 1);
         let (reply, receiver) = mpsc::channel();
         self.posts_receiver = Some(receiver);
-        let _ = self
-            .ytjs_sender
-            .send(crate::ytjs::YtJsJob::Posts { channel_id, reply });
+        self.workers.spawn(move || {
+            let result = crate::posts::fetch(&channel_id);
+            let _ = reply.send((channel_id, result));
+        });
     }
 
     fn start_feed_refresh(&mut self) {
@@ -1638,31 +1611,16 @@ impl VeytuneApp {
             .settings
             .invidious_enabled
             .then(|| self.settings.invidious_instance.clone());
-        self.feed_fallbacks = Arc::default();
-        let builtin =
-            self.settings.builtin_refresh && self.settings.ytjs_enabled && invidious.is_none();
-        if builtin {
-            let job = crate::ytjs::FeedJob {
+        self.workers.spawn(move || {
+            crate::feed::refresh(
+                &channel_ids,
                 generation,
-                channels: channel_ids.into(),
-                cancel,
-                ytdlp,
-                reply: sender,
-                fallbacks: self.feed_fallbacks.clone(),
-            };
-            let _ = self.ytjs_sender.send(crate::ytjs::YtJsJob::Feed(job));
-        } else {
-            self.workers.spawn(move || {
-                crate::ytjs::refresh_with_ytdlp(
-                    &channel_ids,
-                    generation,
-                    &cancel,
-                    &ytdlp,
-                    invidious.as_deref(),
-                    &sender,
-                );
-            });
-        }
+                &cancel,
+                &ytdlp,
+                invidious.as_deref(),
+                &sender,
+            );
+        });
         self.feed_receiver = Some(receiver);
         self.error_message = None;
     }

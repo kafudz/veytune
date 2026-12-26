@@ -30,16 +30,9 @@ pub struct Settings {
     pub dearrow: bool,
     /// Use an Invidious instance instead of yt-dlp for search/feed fetching.
     pub invidious_enabled: bool,
-    /// Embedded youtubei.js (Deno via rustyscript) for search, URL
-    /// resolution, and comments instead of yt-dlp. On by default; any
-    /// failure falls back to yt-dlp. Playback/downloads always use
-    /// yt-dlp. Adds ~62MB to the binary (V8).
     pub proxy_enabled: bool,
     /// HTTP proxy for all traffic, read at startup.
     pub proxy_url: String,
-    pub ytjs_enabled: bool,
-    /// Refresh subscriptions with the built-in extractor, not yt-dlp.
-    pub builtin_refresh: bool,
     /// Invidious instance host (e.g. `inv.nadeko.net`); used only when enabled.
     pub invidious_instance: String,
     /// Player quality preference: `"auto"` (settings cap), a height cap
@@ -78,8 +71,6 @@ impl Default for Settings {
             invidious_enabled: false,
             proxy_enabled: false,
             proxy_url: String::new(),
-            ytjs_enabled: true,
-            builtin_refresh: false,
             invidious_instance: String::new(),
             quality_override: "auto".to_owned(),
             performance: "balanced".to_owned(),

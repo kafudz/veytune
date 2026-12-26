@@ -54,6 +54,10 @@ struct SearchDump {
     thumbnails: Vec<PageImage>,
 }
 
+/// yt-dlp runs YouTube's JavaScript with QuickJS (`qjs`) and nothing else.
+/// By default it would look for Deno only.
+const JS_ARGS: [&str; 3] = ["--no-js-runtimes", "--js-runtimes", "quickjs"];
+
 /// Joins the one-JSON-document-per-line output of a multi-tab listing.
 /// The flag says whether the Videos tab was among them.
 fn merge_tabs(stdout: &[u8]) -> (Vec<Video>, Option<String>, bool) {
@@ -252,7 +256,7 @@ fn lower_priority(cmd: &mut Command) {
 /// Ask the kernel to kill the child when the spawning thread dies
 /// (Linux `PR_SET_PDEATHSIG`). Covers SIGKILL of veytune, where `on_exit`
 /// never runs and yt-dlp/mpv would otherwise be orphaned. No-op elsewhere.
-pub fn set_pdeathsig(cmd: &mut std::process::Command) {
+pub(crate) fn set_pdeathsig(cmd: &mut std::process::Command) {
     set_pdeathsig_with_signal(cmd, libc::SIGTERM);
 }
 
@@ -334,6 +338,7 @@ impl YtDlp {
             lower_priority(&mut command);
         }
         let mut child = command
+            .args(JS_ARGS)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -810,6 +815,7 @@ impl YtDlp {
         let mut download_command = Command::new(&self.executable);
         set_pdeathsig(&mut download_command);
         let mut child = download_command
+            .args(JS_ARGS)
             .args([
                 "--ignore-config",
                 "--newline",

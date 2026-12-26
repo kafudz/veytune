@@ -839,8 +839,7 @@ impl VeytuneApp {
     }
 
     /// Open a channel page (from the Watch channel row): fetch its
-    /// latest videos via the embedded-JS backend when enabled
-    /// (yt-dlp fallback inside that worker), else yt-dlp directly.
+    /// latest videos with yt-dlp.
     pub(super) fn open_channel(&mut self, channel_id: String, name: String) {
         if channel_id.trim().is_empty() {
             return;
@@ -866,21 +865,13 @@ impl VeytuneApp {
         }
         let (tx, rx) = mpsc::channel();
         self.channel_receiver = Some(rx);
-        if self.settings.ytjs_enabled {
-            let _ = self.ytjs_sender.send(crate::ytjs::YtJsJob::ChannelVideos {
-                channel_id: channel_id.clone(),
-                ytdlp: self.ytdlp.clone(),
-                reply: tx,
-            });
-        } else {
-            let ytdlp = self.ytdlp.clone();
-            self.workers.spawn(move || {
-                let result = ytdlp
-                    .channel_videos(&channel_id, 30)
-                    .map_err(|e| e.to_string());
-                let _ = tx.send((channel_id, result));
-            });
-        }
+        let ytdlp = self.ytdlp.clone();
+        self.workers.spawn(move || {
+            let result = ytdlp
+                .channel_videos(&channel_id, 30)
+                .map_err(|e| e.to_string());
+            let _ = tx.send((channel_id, result));
+        });
     }
 
     pub(super) fn draw_channel(&mut self, ui: &mut egui::Ui) {
@@ -1007,18 +998,15 @@ impl VeytuneApp {
     }
 
     fn draw_channel_posts(&mut self, ui: &mut egui::Ui, channel_id: &str) {
-        if !self.settings.ytjs_enabled {
-            ui.label("Turn on the embedded JS backend in Settings to see posts.");
-            return;
-        }
         match self.channel_posts.clone() {
             None => {
                 if self.channel_posts_receiver.is_none() {
                     let (reply, receiver) = mpsc::channel();
                     self.channel_posts_receiver = Some(receiver);
-                    let _ = self.ytjs_sender.send(crate::ytjs::YtJsJob::Posts {
-                        channel_id: channel_id.to_owned(),
-                        reply,
+                    let channel_id = channel_id.to_owned();
+                    self.workers.spawn(move || {
+                        let result = crate::posts::fetch(&channel_id);
+                        let _ = reply.send((channel_id, result));
                     });
                 }
                 ui.horizontal(|ui| {
@@ -1027,7 +1015,7 @@ impl VeytuneApp {
                 });
             }
             Some(Err(error)) => {
-                // The rest of a JavaScript error is a stack trace.
+                // One line is enough to say what went wrong.
                 ui.colored_label(theme::p().error, error.lines().next().unwrap_or_default());
                 if ui.button("Try again").clicked() {
                     self.channel_posts = None;

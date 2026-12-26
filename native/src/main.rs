@@ -1,15 +1,16 @@
 mod app;
 mod dearrow;
+mod feed;
 mod importer;
 mod invidious;
 mod model;
 mod player;
+mod posts;
 mod proxy;
 mod storage;
 mod theme;
 mod thumbs;
 mod ytdlp;
-mod ytjs;
 
 fn main() -> eframe::Result<()> {
     // Optional startup page for spawned windows / manual launches:

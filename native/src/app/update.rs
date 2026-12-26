@@ -552,11 +552,6 @@ impl VeytuneApp {
                     "Feed refresh finished: {}/{} channels processed",
                     self.feed_done, self.feed_total
                 );
-                let fallbacks = self.feed_fallbacks.load(Ordering::Relaxed);
-                if fallbacks > 0 {
-                    self.feed_status
-                        .push_str(&format!(" ({fallbacks} needed yt-dlp)"));
-                }
                 if !self.feed_failed_names.is_empty() {
                     let names = self.feed_failed_names.join(", ");
                     self.feed_status.push_str(&format!(". Failed: {names}"));
@@ -618,9 +613,6 @@ impl eframe::App for VeytuneApp {
             cancel.store(true, Ordering::Relaxed);
         }
         self.stop_player();
-        // The embedded-JS worker loops on its job channel; drop our sender
-        // so it returns instead of holding shutdown to the deadline.
-        drop(std::mem::replace(&mut self.ytjs_sender, mpsc::channel().0));
         self.workers.shutdown(std::time::Duration::from_secs(5));
     }
 
