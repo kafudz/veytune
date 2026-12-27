@@ -320,6 +320,7 @@ impl VeytuneApp {
                     let pip_width = self.embed.as_ref().map(|e| e.pip_width()).unwrap_or(320);
                     let quality_open = self.quality_open;
                     let screenshot_open = self.screenshot_open;
+                    let (cc_open, auto_captions) = (self.cc_open, self.auto_captions);
                     let quality_label = Self::quality_button_label(&self.settings.quality_override);
                     let acts = Self::draw_player_controls(
                         self.player.as_mut(),
@@ -328,6 +329,8 @@ impl VeytuneApp {
                         pip_width,
                         quality_open,
                         screenshot_open,
+                        cc_open,
+                        auto_captions,
                         &quality_label,
                         ui,
                     );
@@ -480,9 +483,11 @@ impl VeytuneApp {
                                     }
                                 });
                                 ui.label(
-                                    RichText::new("Applies on next Play (mpv --sub-lang).")
-                                        .size(9.0)
-                                        .color(theme::p().text_dim),
+                                    RichText::new(
+                                        "Applies from the next video. Use CC to switch now.",
+                                    )
+                                    .size(9.0)
+                                    .color(theme::p().text_dim),
                                 );
                             }
                         });
@@ -788,6 +793,11 @@ impl VeytuneApp {
         }
         if let Some(lang) = caption_pick {
             self.settings.caption_lang = lang;
+            if let Some(session) = &self.player {
+                session
+                    .handle
+                    .set_caption_language(&self.settings.caption_lang);
+            }
             match storage::save_settings(&self.settings) {
                 Ok(()) => {
                     self.notify(if self.settings.caption_lang.is_empty() {

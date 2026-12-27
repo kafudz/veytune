@@ -91,6 +91,18 @@ impl PlayerHandle {
         self.send(set_property("speed", json!(speed)));
     }
 
+    /// Show subtitle track `id`, or `None` to turn captions off.
+    pub fn set_subtitle(&self, id: Option<i64>) {
+        self.send(set_property("sid", id.map_or(json!("no"), |id| json!(id))));
+    }
+
+    /// Preferred caption language for the files loaded from now on.
+    pub fn set_caption_language(&self, lang: &str) {
+        self.send(set_property("slang", json!(lang)));
+        let track = if lang.is_empty() { "no" } else { "auto" };
+        self.send(set_property("sid", json!(track)));
+    }
+
     pub fn set_loop(&self, on: bool) {
         self.send(set_property("loop", json!(if on { "inf" } else { "no" })));
     }
@@ -172,6 +184,7 @@ pub fn connect(
         (6, "video-params"),
         (7, "eof-reached"),
         (8, "chapter-list"),
+        (9, "track-list"),
     ] {
         handle.send(observe_property(name, id));
     }
@@ -1013,8 +1026,54 @@ pub fn caption_args(lang: &str) -> Vec<String> {
     if lang.is_empty() {
         Vec::new()
     } else {
-        vec![format!("--sub-lang={lang}")]
+        vec![format!("--slang={lang}")]
     }
+}
+
+/// Extra yt-dlp options that add YouTube's auto-generated captions in the
+/// spoken language (`xx-orig`), plus the preferred language if set.
+pub fn auto_caption_args(lang: &str) -> Vec<String> {
+    let lang = lang.trim();
+    let mut langs = ".*-orig".to_owned();
+    if !lang.is_empty() {
+        langs = format!("{langs},{lang}");
+    }
+    [
+        "write-subs=".to_owned(),
+        "write-auto-subs=".to_owned(),
+        format!("sub-langs={langs}"),
+    ]
+    .iter()
+    .map(|option| format!("--ytdl-raw-options-append={option}"))
+    .collect()
+}
+
+#[derive(Debug, PartialEq)]
+pub struct SubTrack {
+    pub id: i64,
+    pub lang: String,
+    pub selected: bool,
+}
+
+/// The subtitle entries of mpv's `track-list` property.
+pub fn subtitle_tracks(value: &Value) -> Vec<SubTrack> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|track| track.get("type").and_then(Value::as_str) == Some("sub"))
+        .filter_map(|track| {
+            let id = track.get("id")?.as_i64()?;
+            let text = |key| track.get(key).and_then(Value::as_str);
+            Some(SubTrack {
+                id,
+                lang: text("lang")
+                    .or_else(|| text("title"))
+                    .map_or_else(|| format!("Track {id}"), str::to_owned),
+                selected: track.get("selected").and_then(Value::as_bool) == Some(true),
+            })
+        })
+        .collect()
 }
 
 /// Format seconds as `m:ss` or `h:mm:ss` for the player bar.
@@ -1062,11 +1121,32 @@ mod tests {
     }
 
     #[test]
+    fn subtitle_tracks_are_read_from_the_track_list() {
+        use super::{auto_caption_args, subtitle_tracks, SubTrack};
+        let list = serde_json::json!([
+            {"type": "video", "id": 1},
+            {"type": "sub", "id": 2, "lang": "en-orig", "selected": true},
+            {"type": "sub", "id": 3}
+        ]);
+        let track = |id, lang: &str, selected| SubTrack {
+            id,
+            lang: lang.into(),
+            selected,
+        };
+        assert_eq!(
+            subtitle_tracks(&list),
+            [track(2, "en-orig", true), track(3, "Track 3", false)]
+        );
+        assert!(auto_caption_args("de")
+            .contains(&"--ytdl-raw-options-append=sub-langs=.*-orig,de".to_owned()));
+    }
+
+    #[test]
     fn caption_args_empty_unless_language_set() {
         assert!(caption_args("").is_empty());
         assert!(caption_args("  ").is_empty());
-        assert_eq!(caption_args("en"), ["--sub-lang=en"]);
-        assert_eq!(caption_args(" de "), ["--sub-lang=de"]);
+        assert_eq!(caption_args("en"), ["--slang=en"]);
+        assert_eq!(caption_args(" de "), ["--slang=de"]);
     }
 
     #[test]
@@ -1106,9 +1186,9 @@ mod tests {
             use std::io::BufRead as _;
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut received: Vec<String> = Vec::new();
-            // loadfile + 8 observers, then one client command.
+            // loadfile + 9 observers, then one client command.
             let mut line = String::new();
-            for _ in 0..10 {
+            for _ in 0..11 {
                 line.clear();
                 if reader.read_line(&mut line).unwrap() == 0 {
                     break;

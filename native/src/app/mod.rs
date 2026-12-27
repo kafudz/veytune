@@ -324,6 +324,16 @@ struct PlayerActions {
     pip_size: Option<u32>,
     screenshot_toggle: bool,
     screenshot_pick: Option<u32>,
+    cc_toggle: bool,
+    cc_pick: Option<CcPick>,
+}
+
+/// A choice made on the caption row.
+enum CcPick {
+    Off,
+    Track(i64, String),
+    /// Reload with YouTube's auto-generated captions.
+    Auto,
 }
 
 struct PlayerSession {
@@ -341,6 +351,9 @@ struct PlayerSession {
     fullscreen: bool,
     video_w: u32,
     video_h: u32,
+    subtitles: Vec<crate::player::SubTrack>,
+    /// Select the auto-generated track once it is listed.
+    pick_auto: bool,
     /// Seek target applied once the (re)loaded file reports a duration.
     seek_on_load: f64,
     last_saved_progress: f64,
@@ -877,6 +890,9 @@ pub struct VeytuneApp {
     trending_feed: CategoryFeed,
     history_confirm_clear: bool,
     quality_open: bool,
+    cc_open: bool,
+    /// Ask yt-dlp for auto-generated captions when playing.
+    auto_captions: bool,
     screenshot_open: bool,
     screenshot_receiver: Option<Receiver<Result<PathBuf, String>>>,
     egui_ctx: egui::Context,
@@ -1281,6 +1297,8 @@ impl VeytuneApp {
             trending_feed: CategoryFeed::default(),
             history_confirm_clear: false,
             quality_open: false,
+            cc_open: false,
+            auto_captions: false,
             screenshot_open: false,
             screenshot_receiver: None,
             egui_ctx: cc.egui_ctx.clone(),

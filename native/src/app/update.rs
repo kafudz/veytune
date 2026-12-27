@@ -385,6 +385,19 @@ impl VeytuneApp {
                                 // as ended; the loop guard below keeps
                                 // loop mode playing (mpv restarts and
                                 // clears the flag).
+                                "track-list" => {
+                                    session.subtitles = crate::player::subtitle_tracks(&value);
+                                    let auto = session
+                                        .subtitles
+                                        .iter()
+                                        .find(|track| track.lang.ends_with("-orig"));
+                                    if session.pick_auto {
+                                        if let Some(track) = auto {
+                                            session.handle.set_subtitle(Some(track.id));
+                                            session.pick_auto = false;
+                                        }
+                                    }
+                                }
                                 "chapter-list" => {
                                     session.chapters = chapters_from(&value);
                                 }

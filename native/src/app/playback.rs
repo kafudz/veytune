@@ -115,6 +115,36 @@ impl VeytuneApp {
         self.status_message = format!("Restarted at {}", crate::player::format_time(position));
     }
 
+    /// Switch captions now and remember the language for later videos.
+    fn apply_captions(&mut self, pick: CcPick) {
+        let language = match pick {
+            CcPick::Auto => {
+                self.auto_captions = true;
+                self.restart_current_playback();
+                return;
+            }
+            CcPick::Off => {
+                self.auto_captions = false;
+                if let Some(session) = &mut self.player {
+                    session.pick_auto = false;
+                    session.handle.set_caption_language("");
+                }
+                String::new()
+            }
+            CcPick::Track(id, lang) => {
+                let language = lang.trim_end_matches("-orig").to_owned();
+                if let Some(session) = &self.player {
+                    session.handle.set_subtitle(Some(id));
+                }
+                language
+            }
+        };
+        self.settings.caption_lang = language;
+        if let Err(error) = storage::save_settings(&self.settings) {
+            self.error_message = Some(error.to_string());
+        }
+    }
+
     pub(super) fn apply_quality(&mut self, quality: String) {
         self.settings.quality_override = quality;
         if let Err(error) = storage::save_settings(&self.settings) {
@@ -157,6 +187,12 @@ impl VeytuneApp {
                 session.video_h = 0;
                 session.seek_on_load = std::mem::take(&mut self.pending_seek);
                 session.chapters.clear();
+                session.subtitles.clear();
+                session.pick_auto = self.auto_captions;
+                // A track number picked before would mean another language.
+                session
+                    .handle
+                    .set_caption_language(&self.settings.caption_lang);
                 session.handle.set_speed(1.0);
                 session.speed = 1.0;
                 session.last_saved_progress = 0.0;
@@ -222,6 +258,11 @@ impl VeytuneApp {
             }
             None => {
                 command.arg("--force-window=yes");
+            }
+        }
+        if self.auto_captions {
+            for arg in crate::player::auto_caption_args(&self.settings.caption_lang) {
+                command.arg(arg);
             }
         }
         command.arg("--screenshot-format=png");
@@ -300,6 +341,8 @@ impl VeytuneApp {
                             seek_on_load: self.pending_seek,
                             last_saved_progress: 0.0,
                             chapters: Vec::new(),
+                            subtitles: Vec::new(),
+                            pick_auto: self.auto_captions,
                             ipc: ipc_path,
                         });
                         self.pending_seek = 0.0;
@@ -344,6 +387,8 @@ impl VeytuneApp {
         pip_width: u32,
         quality_open: bool,
         screenshot_open: bool,
+        cc_open: bool,
+        auto_captions: bool,
         quality_label: &str,
         ui: &mut egui::Ui,
     ) -> PlayerActions {
@@ -358,6 +403,7 @@ impl VeytuneApp {
                     ui.add_sized([34.0, 24.0], egui::Button::new("‹10").small());
                     ui.add_sized([34.0, 24.0], egui::Button::new("10›").small());
                     ui.add_sized([34.0, 24.0], egui::Button::new("1x").small());
+                    ui.add_sized([34.0, 24.0], egui::Button::new("CC").small());
                     ui.add_sized(
                         [34.0, 24.0],
                         egui::Button::new(RichText::new("↻").size(11.0)).small(),
@@ -386,6 +432,8 @@ impl VeytuneApp {
         let mut pip_size_pick: Option<u32> = None;
         let mut screenshot_toggle = false;
         let mut screenshot_pick: Option<u32> = None;
+        let mut cc_toggle = false;
+        let mut cc_pick: Option<CcPick> = None;
         ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 4.0);
         ui.horizontal(|ui| {
             if ui
@@ -473,6 +521,21 @@ impl VeytuneApp {
             {
                 screenshot_toggle = true;
             }
+            let captions_on = session.subtitles.iter().any(|track| track.selected);
+            let cc = egui::Button::new(RichText::new("CC").size(9.0).strong()).fill(
+                if cc_open || captions_on {
+                    theme::p().accent
+                } else {
+                    Color32::TRANSPARENT
+                },
+            );
+            if ui
+                .add_sized([34.0, 24.0], cc)
+                .on_hover_text("Captions")
+                .clicked()
+            {
+                cc_toggle = true;
+            }
             if let Some(res) = Self::resolution_label(session) {
                 ui.label(RichText::new(res).size(9.0).color(theme::p().text_dim));
             }
@@ -497,6 +560,31 @@ impl VeytuneApp {
                     if ui.small_button(label).clicked() {
                         quality_pick = Some(value.to_owned());
                     }
+                }
+            });
+        }
+        if cc_open {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Captions:")
+                        .size(9.0)
+                        .color(theme::p().text_dim),
+                );
+                let off = session.subtitles.iter().all(|track| !track.selected);
+                if ui.selectable_label(off, "Off").clicked() {
+                    cc_pick = Some(CcPick::Off);
+                }
+                for track in &session.subtitles {
+                    let label = match track.lang.strip_suffix("-orig") {
+                        Some(lang) => format!("{lang} (auto)"),
+                        None => track.lang.clone(),
+                    };
+                    if ui.selectable_label(track.selected, label).clicked() {
+                        cc_pick = Some(CcPick::Track(track.id, track.lang.clone()));
+                    }
+                }
+                if !auto_captions && ui.small_button("Auto-generated").clicked() {
+                    cc_pick = Some(CcPick::Auto);
                 }
             });
         }
@@ -561,6 +649,8 @@ impl VeytuneApp {
             pip_size: pip_size_pick,
             screenshot_toggle,
             screenshot_pick,
+            cc_toggle,
+            cc_pick,
         }
     }
 
@@ -821,15 +911,28 @@ impl VeytuneApp {
     }
 
     pub(super) fn apply_player_actions(&mut self, ctx: &egui::Context, actions: PlayerActions) {
+        if actions.cc_toggle {
+            self.cc_open = !self.cc_open;
+            if self.cc_open {
+                self.quality_open = false;
+                self.screenshot_open = false;
+            }
+        }
+        if let Some(pick) = actions.cc_pick {
+            self.cc_open = false;
+            self.apply_captions(pick);
+        }
         if actions.quality_toggle {
             self.quality_open = !self.quality_open;
             if self.quality_open {
+                self.cc_open = false;
                 self.screenshot_open = false;
             }
         }
         if actions.screenshot_toggle {
             self.screenshot_open = !self.screenshot_open;
             if self.screenshot_open {
+                self.cc_open = false;
                 self.quality_open = false;
             }
         }
@@ -913,6 +1016,7 @@ impl VeytuneApp {
                 let pip_width = self.embed.as_ref().map(|e| e.pip_width()).unwrap_or(320);
                 let quality_open = self.quality_open;
                 let screenshot_open = self.screenshot_open;
+                let (cc_open, auto_captions) = (self.cc_open, self.auto_captions);
                 let quality_label = Self::quality_button_label(&self.settings.quality_override);
                 actions = Self::draw_player_controls(
                     self.player.as_mut(),
@@ -921,6 +1025,8 @@ impl VeytuneApp {
                     pip_width,
                     quality_open,
                     screenshot_open,
+                    cc_open,
+                    auto_captions,
                     &quality_label,
                     ui,
                 );

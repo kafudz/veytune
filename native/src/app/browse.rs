@@ -225,8 +225,10 @@ impl VeytuneApp {
                     .inner_margin(egui::Margin::symmetric(6, 6)),
             )
             .show(ui, |ui| {
+                // Wheel and touchpad still scroll; the bar is not drawn.
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| {
                         self.sidebar_item(ui, collapsed, Tab::Search, "⌂", "Home");
                         self.sidebar_item(ui, collapsed, Tab::Trending, "🔥", "Trending");
