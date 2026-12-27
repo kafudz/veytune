@@ -40,7 +40,7 @@ pub struct Settings {
     /// (`"1080"`, `"720"`, …), or `"audio"` (audio-only).
     pub quality_override: String,
     /// UI scale (fonts & interface), applied via egui zoom. 1.0 =
-    /// default; clamped to 0.7..=1.6 when applied.
+    /// default (comfortable baseline); clamped to 0.7..=1.6 when applied.
     pub ui_scale: f32,
     /// Play the next video of the Up next list when one ends.
     pub autoplay: bool,
