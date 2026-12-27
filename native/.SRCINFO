@@ -1,6 +1,6 @@
 pkgbase = veytune
 	pkgdesc = Native Rust YouTube client powered by yt-dlp
-	pkgver = 0.5.5
+	pkgver = 0.5.6
 	pkgrel = 1
 	url = https://github.com/kafudz/veytune
 	arch = x86_64
@@ -19,18 +19,21 @@ pkgbase = veytune
 	depends = libxkbcommon
 	depends = libxrandr
 	depends = mpv
+	depends = python
 	depends = wayland
-	depends = yt-dlp
 	depends = quickjs-ng
 	optdepends = noto-fonts: default UI font
 	optdepends = noto-fonts-cjk: CJK fallback font (second loaded)
 	optdepends = ttf-dejavu: fallback font for sidebar icon glyphs
 	provides = veytune-git
 	conflicts = veytune-git
+	noextract = yt-dlp-2026.12.12
 	options = !strip
 	options = !debug
 	options = !lto
-	source = veytune::git+https://github.com/kafudz/veytune.git#tag=v0.5.5
+	source = veytune::git+https://github.com/kafudz/veytune.git#tag=v0.5.6
+	source = yt-dlp-2026.12.12::https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp
 	sha256sums = SKIP
+	sha256sums = 64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf
 
 pkgname = veytune
