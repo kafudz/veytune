@@ -896,6 +896,51 @@ impl VeytuneApp {
         self.status_message = "Screenshot requested".to_owned();
     }
 
+    /// K pauses or resumes, C turns captions on or off, F toggles
+    /// fullscreen. The caller skips this while a text field has focus.
+    pub(super) fn handle_player_keys(&mut self, ctx: &egui::Context) {
+        // One action per press: a held key must not flicker.
+        let pressed = |wanted: egui::Key| {
+            ctx.input(|input| {
+                input.events.iter().any(|event| {
+                    matches!(event, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. }
+                        if *key == wanted && modifiers.is_none())
+                })
+            })
+        };
+        let (pause, captions, fullscreen) = (
+            pressed(egui::Key::K),
+            pressed(egui::Key::C),
+            pressed(egui::Key::F),
+        );
+        let Some(session) = &mut self.player else {
+            return;
+        };
+        if pause {
+            session.handle.set_pause(!session.paused);
+        }
+        if captions {
+            match crate::player::caption_toggle(&session.subtitles, &self.settings.caption_lang) {
+                Some(track) => {
+                    session.pick_auto = false;
+                    session.handle.set_subtitle(track);
+                }
+                // Nothing to toggle: show the menu, which can load
+                // auto-generated captions.
+                None => self.cc_open = true,
+            }
+        }
+        if fullscreen {
+            self.apply_player_actions(
+                ctx,
+                PlayerActions {
+                    fullscreen_toggle: true,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
     pub(super) fn apply_player_actions(&mut self, ctx: &egui::Context, actions: PlayerActions) {
         if actions.cc_toggle {
             self.cc_open = !self.cc_open;

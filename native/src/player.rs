@@ -1016,6 +1016,20 @@ pub fn base_args(format: &str) -> Vec<String> {
     ]
 }
 
+/// What the caption key should select: `Some(None)` turns captions off,
+/// `Some(Some(id))` turns a track on (the preferred language if there is
+/// one), and `None` means the video has no tracks.
+pub fn caption_toggle(tracks: &[SubTrack], preferred: &str) -> Option<Option<i64>> {
+    if tracks.iter().any(|track| track.selected) {
+        return Some(None);
+    }
+    tracks
+        .iter()
+        .find(|track| !preferred.is_empty() && track.lang.starts_with(preferred))
+        .or_else(|| tracks.first())
+        .map(|track| Some(track.id))
+}
+
 /// Hardware decoding always (VA-API first). Weaker machines also get cheap
 /// scaling, software-decoder shortcuts (they do nothing while decoding in
 /// hardware), frame dropping and a larger stream buffer.
@@ -1208,6 +1222,20 @@ mod tests {
         ));
         assert!(parse_event_line(&line("ytdl_hook", "youtube-dl failed")).is_none());
         assert!(parse_event_line(&line("cplayer", "ERROR: other")).is_none());
+    }
+
+    #[test]
+    fn caption_key_turns_captions_off_and_back_on() {
+        let track = |id, lang: &str, selected| SubTrack {
+            id,
+            lang: lang.to_owned(),
+            selected,
+        };
+        let off = [track(1, "de", false), track(2, "en-orig", false)];
+        assert_eq!(caption_toggle(&off, "en"), Some(Some(2)));
+        assert_eq!(caption_toggle(&off, ""), Some(Some(1)));
+        assert_eq!(caption_toggle(&[track(1, "de", true)], "en"), Some(None));
+        assert_eq!(caption_toggle(&[], "en"), None);
     }
 
     #[test]

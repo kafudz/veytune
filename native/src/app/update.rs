@@ -695,6 +695,9 @@ impl eframe::App for VeytuneApp {
         {
             self.close_pip();
         }
+        if !text_focused {
+            self.handle_player_keys(ctx);
+        }
         if self.player_fullscreen {
             let mut captured: Option<(i32, i32, u32, u32)> = None;
             egui::CentralPanel::default()

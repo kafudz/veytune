@@ -74,7 +74,7 @@ Veytune is a staged rewrite and is **not yet at feature parity** with upstream F
 | Video screenshot | ✅ mpv capture to `~/Pictures` (optional downscale) |
 | Multiple windows | ✅ separate processes via header ⧉ button or right-click |
 | Mini player (PiP) | ✅ on X11 (floating embed window) |
-| Keyboard shortcuts | ◐ Esc cancels search/refresh |
+| Keyboard shortcuts | ◐ K pause/play, C captions, F fullscreen, Q close PiP, Esc cancels |
 | Family-friendly filter | ❌ |
 | Distraction-free settings | ❌ |
 | Comments | ✅ top comments on Watch page (yt-dlp) |

@@ -671,6 +671,19 @@ impl VeytuneApp {
             ui.label("Media merging: ffmpeg (recommended)");
         });
 
+        settings_section(ui, "Keyboard shortcuts", |ui| {
+            ui.label("K: pause or play");
+            ui.label("C: captions on or off");
+            ui.label("F: fullscreen (Esc leaves it)");
+            ui.label("Q: close picture-in-picture");
+        });
+
+        settings_section(ui, "About", |ui| {
+            ui.label(format!("Veytune {}", env!("CARGO_PKG_VERSION")));
+            ui.label("Created by Dadang Mahfud (kafudz)");
+            ui.label("https://github.com/kafudz/veytune");
+        });
+
         self.draw_file_chooser(ui.ctx());
     }
 
