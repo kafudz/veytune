@@ -641,8 +641,8 @@ impl eframe::App for VeytuneApp {
         // 1.0 is the comfortable default: the raw compact layout was
         // tuned at 11px body / 9px small, which reads too small on a
         // normal desktop display. Scale the whole interface (fonts,
-        // spacing and widgets) so 1.0 renders at roughly 14px body.
-        const BASE_UI_SCALE: f32 = 1.25;
+        // spacing and widgets) so 1.0 renders at roughly 16.5px body.
+        const BASE_UI_SCALE: f32 = 1.50;
         ctx.set_zoom_factor(self.settings.ui_scale.clamp(0.7, 1.6) * BASE_UI_SCALE);
         self.receive_background_events(ctx);
         self.sync_other_windows(ctx);
