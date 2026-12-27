@@ -32,7 +32,7 @@ Validation against copies of one real legacy installation: 58 subscriptions, 1 p
 
 Localization, most keyboard shortcuts, playlist drag-reordering, export/restore of the whole library and embedded video or PiP outside X11 are not implemented. Community posts, themes, channel pages and subscription export/import are implemented.
 
-Trending: YouTube removed `/feed/trending`, so the page tries yt-dlp and falls back to an enabled Invidious instance. SponsorBlock is opt-in (`--sponsorblock-mark`, downloads and mpv). DeArrow, comments (on demand, top 20) and Invidious search/feed are opt-in. PiP exists on X11; Wayland and Windows keep mpv's own window.
+Trending: YouTube removed `/feed/trending`, so the page tries yt-dlp and falls back to an enabled Invidious instance. SponsorBlock is opt-in (`--sponsorblock-mark`, downloads only). DeArrow, comments (on demand, top 20) and Invidious search/feed are opt-in. PiP exists on X11; Wayland and Windows keep mpv's own window.
 
 ## Storage
 

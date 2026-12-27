@@ -990,6 +990,21 @@ pub fn performance_args(embedded: bool) -> Vec<String> {
     args_for(is_low_power(has_gpu(), threads), embedded)
 }
 
+/// Options every player launch starts with. Only mpv options belong here:
+/// mpv exits on one it does not know, and then nothing plays.
+pub fn base_args(format: &str) -> Vec<String> {
+    vec![
+        "--no-config".to_owned(),
+        "--ytdl=yes".to_owned(),
+        // The same JavaScript runtime as our own yt-dlp calls. mpv does
+        // not keep the order of separate options, and clearing the list
+        // must come first: the second flag travels as the first's value.
+        "--ytdl-raw-options-append=no-js-runtimes=--js-runtimes=quickjs".to_owned(),
+        format!("--ytdl-format={format}"),
+        "--title=Veytune".to_owned(),
+    ]
+}
+
 /// Hardware decoding always (VA-API first). Weaker machines also get cheap
 /// scaling, software-decoder shortcuts (they do nothing while decoding in
 /// hardware), frame dropping and a larger stream buffer.
@@ -1147,6 +1162,27 @@ mod tests {
         assert!(caption_args("  ").is_empty());
         assert_eq!(caption_args("en"), ["--slang=en"]);
         assert_eq!(caption_args(" de "), ["--slang=de"]);
+    }
+
+    /// Asks the installed mpv; skipped on machines without it.
+    #[test]
+    fn mpv_accepts_every_launch_option() {
+        let mut args = base_args("best");
+        args.extend(caption_args("de"));
+        args.extend(auto_caption_args("de"));
+        args.extend(args_for(true, true));
+        let Ok(output) = std::process::Command::new("mpv")
+            .args(&args)
+            .arg("--version")
+            .output()
+        else {
+            return;
+        };
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
     }
 
     #[test]

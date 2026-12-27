@@ -443,13 +443,24 @@ fn valid_thumbnail_url(url: &str) -> bool {
         || host == "dearrow-thumb.ajay.app"
 }
 
+const MAX_TEXTURE_SIDE: u32 = 2048;
+
 fn decode_thumbnail(bytes: &[u8]) -> Option<egui::ColorImage> {
-    let image = image::ImageReader::new(std::io::Cursor::new(bytes))
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()?
-        .to_rgba8();
+        .ok()?;
+    // A small file can declare an enormous picture.
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let mut image = reader.decode().ok()?;
+    // Larger than any GPU needs for a preview, and than some accept.
+    if image.width().max(image.height()) > MAX_TEXTURE_SIDE {
+        image = image.thumbnail(MAX_TEXTURE_SIDE, MAX_TEXTURE_SIDE);
+    }
+    let image = image.to_rgba8();
     let (width, height) = image.dimensions();
     Some(egui::ColorImage::from_rgba_unmultiplied(
         [width as usize, height as usize],
@@ -2111,5 +2122,25 @@ mod tests {
         assert!(!valid_thumbnail_url("https://evil.example.com/x.jpg"));
         assert!(!valid_thumbnail_url("https://i.ytimg.com:8443/x.jpg"));
         assert!(!valid_thumbnail_url("not a url"));
+    }
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::{decode_thumbnail, MAX_TEXTURE_SIDE};
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(width, height)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn oversized_pictures_are_shrunk_or_refused() {
+        let wide = decode_thumbnail(&png(4000, 10)).unwrap();
+        assert_eq!(wide.width(), MAX_TEXTURE_SIDE as usize);
+        assert!(decode_thumbnail(&png(9000, 1)).is_none());
     }
 }

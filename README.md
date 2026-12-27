@@ -66,7 +66,7 @@ Veytune is a staged rewrite and is **not yet at feature parity** with upstream F
 | Export/import subscriptions | ✅ OPML / YouTube JSON / CSV / NewPipe JSON / Veytune DB (plus legacy NeDB import) |
 | Trending / most-popular pages | ◐ most-viewed uploads this week (YouTube removed its Trending page) |
 | Video chapters | ✅ parsed/displayed for URL-resolved videos |
-| SponsorBlock | ✅ opt-in marking (downloads + mpv) |
+| SponsorBlock | ✅ opt-in marking (downloads) |
 | DeArrow | ✅ opt-in titles/thumbnails |
 | Browser-extension deep links | ❌ |
 | External player | ✅ mpv integrated via IPC (also the player) |

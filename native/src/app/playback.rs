@@ -204,26 +204,11 @@ impl VeytuneApp {
         }
 
         let mut command = Command::new("mpv");
-        command
-            .arg("--no-config")
-            .arg("--ytdl=yes")
-            // The same JavaScript runtime as our own yt-dlp calls. mpv does
-            // not keep the order of separate options, and clearing the list
-            // must come first: the second flag travels as the first's value.
-            .arg("--ytdl-raw-options-append=no-js-runtimes=--js-runtimes=quickjs")
-            // Hardware decode where available (VA-API/QSV on Intel Linux).
-            // `auto-safe` refuses hwdec paths mpv deems broken instead of
-            // failing playback outright.
-            .arg(format!(
-                "--ytdl-format={}",
-                crate::ytdlp::player_format(
-                    &self.settings.quality_override,
-                    self.settings.max_height
-                )
-            ))
-            .arg("--title=Veytune");
-        if self.settings.sponsorblock {
-            command.arg("--sponsorblock-mark=all");
+        for arg in crate::player::base_args(&crate::ytdlp::player_format(
+            &self.settings.quality_override,
+            self.settings.max_height,
+        )) {
+            command.arg(arg);
         }
         for arg in crate::player::caption_args(&self.settings.caption_lang) {
             command.arg(arg);

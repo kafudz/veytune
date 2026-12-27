@@ -26,7 +26,7 @@ This is an incremental rewrite, not yet a feature-complete replacement for the l
 | Playlists | Imported plus create/rename/delete and add/remove videos (“+ List” picker; Favorites / Watch Later are protected built-ins) |
 | Watch history | Imported + recorded locally on play; listed in Library |
 | Search history | Imported + recorded locally; listed/clearable in Library |
-| SponsorBlock | Opt-in segment marking for downloads and mpv playback |
+| SponsorBlock | Opt-in segment marking for downloads |
 | Captions/chapters | Parsed and selectable for URL-resolved videos (rendering is mpv's job) |
 | Invidious backend | Opt-in per-instance for search and feed |
 | DeArrow | Opt-in crowdsourced titles/thumbnails |

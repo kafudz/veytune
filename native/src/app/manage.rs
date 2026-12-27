@@ -533,7 +533,7 @@ impl VeytuneApp {
                 "SponsorBlock segment marking (via yt-dlp; contacts sponsor.ajay.app)",
             );
             ui.label(
-                RichText::new("Marks sponsor/intro/outro segments as chapters in downloads and mpv playback. Press Save settings to persist.")
+                RichText::new("Marks sponsor/intro/outro segments as chapters in downloads (not during playback). Press Save settings to persist.")
                     .size(9.0)
                     .color(theme::p().text_muted),
             );
