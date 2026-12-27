@@ -10,8 +10,13 @@ pkgdesc='Native Rust YouTube client powered by yt-dlp and mpv (local build)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/kafudz/veytune'
 license=('AGPL-3.0-or-later')
+# Upstream yt-dlp: newer than the distribution package, and it carries its
+# own YouTube solver, so Arch's yt-dlp-ejs (and with it Deno) is not needed.
+# To update: change the version and take the checksum of the `yt-dlp` file
+# from the release's SHA2-256SUMS.
+_ytdlp=2026.12.12
 depends=('curl' 'ffmpeg' 'libglvnd' 'libx11' 'libxcb' 'libxcursor' 'libxi'
-         'libxinerama' 'libxkbcommon' 'libxrandr' 'mpv' 'wayland' 'yt-dlp' 'quickjs-ng')
+         'libxinerama' 'libxkbcommon' 'libxrandr' 'mpv' 'wayland' 'python' 'quickjs-ng')
 makedepends=('cargo')
 optdepends=('noto-fonts: default UI font'
             'noto-fonts-cjk: CJK fallback font (second loaded)'
@@ -20,6 +25,10 @@ provides=('veytune')
 conflicts=('veytune' 'veytune-git')
 # Cargo already strips and does its own LTO.
 options=('!strip' '!debug' '!lto')
+
+source=("yt-dlp-$_ytdlp::https://github.com/yt-dlp/yt-dlp/releases/download/$_ytdlp/yt-dlp")
+noextract=("yt-dlp-$_ytdlp")
+sha256sums=('64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf')
 
 build() {
   cd "$startdir/../../native"
@@ -40,6 +49,7 @@ package() {
   local repo="$startdir/../.."
 
   install -Dm755 "$srcdir/cargo-target/release/veytune" "$pkgdir/usr/bin/veytune"
+  install -Dm755 "$srcdir/yt-dlp-$_ytdlp" "$pkgdir/usr/lib/veytune/yt-dlp"
   install -Dm644 "$repo/_icons/icon.svg" \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/veytune.svg"
   install -Dm644 "$repo/_icons/veytune-symbolic.svg" \

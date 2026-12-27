@@ -354,6 +354,8 @@ struct PlayerSession {
     subtitles: Vec<crate::player::SubTrack>,
     /// Select the auto-generated track once it is listed.
     pick_auto: bool,
+    /// yt-dlp's reason, if the current video could not be loaded.
+    extractor_error: Option<String>,
     /// Seek target applied once the (re)loaded file reports a duration.
     seek_on_load: f64,
     last_saved_progress: f64,

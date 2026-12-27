@@ -135,6 +135,20 @@ impl VeytuneApp {
                         )
                     })
                     .inner;
+                let ppi = ui.ctx().pixels_per_point();
+                // Snap the player rect to whole physical pixels before
+                // painting. The thumbnail is a raw textured mesh (not
+                // pixel-rounded by the tessellator): at a half-pixel edge
+                // (e.g. ui_scale 1.0 at ppi 1.5 gives top 67.5) the mesh
+                // rasterizes the pixel row above the rounded X11 child,
+                // leaking a 1px strip of thumbnail along the top. Snapping
+                // the logical rect once makes image, placeholder, and embed
+                // child share the exact same device-pixel edges.
+                let snap = |v: f32| (v * ppi).round() / ppi;
+                let rect = egui::Rect::from_min_max(
+                    egui::pos2(snap(rect.left()), snap(rect.top())),
+                    egui::pos2(snap(rect.right()), snap(rect.bottom())),
+                );
                 // Opaque placeholder behind the mpv child: when the child
                 // shrinks (e.g. while the "+ List" picker is open), plain
                 // X11 servers can leave stale video pixels in the exposed
@@ -148,19 +162,10 @@ impl VeytuneApp {
                 {
                     // Physical-pixel rect for the X11 embed child.
                     // Convert with pixels_per_point(): that is the scale
-                    // egui's painter rasterizes the placeholder at, so
-                    // floor/ceil edges match the painted pixels exactly.
+                    // egui's painter rasterizes the placeholder at.
                     // (The X-geometry ratio differs by a fraction of a
                     // percent and put the embed 1px outside the painted
                     // rect on the left/right/bottom.)
-                    // Floor/ceil edges (not round): the child covers
-                    // exactly the painted pixels — no gap, no spill.
-                    let ppi = ui.ctx().pixels_per_point();
-                    // Rounded edges: nearest device pixel per edge.
-                    // Painted coverage spans floor..ceil of the same
-                    // products, so rounding can never place the embed
-                    // outside the painted rect at any size/position
-                    // (max error 0.5px, within the painter AA fringe).
                     //
                     // Sticky pin: clamp the target to the scroll
                     // viewport (just below the header panel). Without

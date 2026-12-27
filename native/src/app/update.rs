@@ -407,7 +407,15 @@ impl VeytuneApp {
                         }
                     }
                     PlayerEvent::Ended => ended = true,
-                    PlayerEvent::Failed(reason) => failure = Some(reason),
+                    PlayerEvent::ExtractorError(text) => {
+                        if let Some(session) = &mut self.player {
+                            session.extractor_error.get_or_insert(text);
+                        }
+                    }
+                    PlayerEvent::Failed(reason) => {
+                        let cause = self.player.as_mut().and_then(|s| s.extractor_error.take());
+                        failure = Some(cause.unwrap_or(reason));
+                    }
                     PlayerEvent::ConnectFailed => {
                         failure = Some("mpv did not open its control socket".to_owned());
                     }
@@ -638,7 +646,12 @@ impl eframe::App for VeytuneApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
-        ctx.set_zoom_factor(self.settings.ui_scale.clamp(0.7, 1.6));
+        // 1.0 is the comfortable default: the raw compact layout was
+        // tuned at 11px body / 9px small, which reads too small on a
+        // normal desktop display. Scale the whole interface (fonts,
+        // spacing and widgets) so 1.0 renders at roughly 16.5px body.
+        const BASE_UI_SCALE: f32 = 1.50;
+        ctx.set_zoom_factor(self.settings.ui_scale.clamp(0.7, 1.6) * BASE_UI_SCALE);
         self.receive_background_events(ctx);
         self.sync_other_windows(ctx);
         let warnings = crate::persist::take_warnings();

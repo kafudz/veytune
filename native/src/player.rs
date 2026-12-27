@@ -33,6 +33,8 @@ pub enum PlayerEvent {
     Ended,
     /// mpv could not play the file (extraction, network or format error).
     Failed(String),
+    /// An error line from mpv's yt-dlp hook: why a video could not load.
+    ExtractorError(String),
     /// The IPC socket never became available.
     ConnectFailed,
     /// The IPC connection closed (mpv exited or was stopped).
@@ -138,6 +140,13 @@ pub fn parse_event_line(line: &str) -> Option<PlayerEvent> {
             name: value.get("name")?.as_str()?.to_owned(),
             value: value.get("data")?.clone(),
         }),
+        "log-message" => {
+            let text = value.get("text")?.as_str()?.trim();
+            // yt-dlp's own lines start with "ERROR:"; the hook's summary
+            // after them says nothing more.
+            (value.get("prefix")?.as_str()? == "ytdl_hook" && text.starts_with("ERROR"))
+                .then(|| PlayerEvent::ExtractorError(text.chars().take(200).collect()))
+        }
         "end-file" => {
             // reason: eof | stop | quit | error | redirect
             match value.get("reason").and_then(Value::as_str) {
@@ -174,6 +183,8 @@ pub fn connect(
         commands: Some(cmd_tx),
         io: Some(io),
     };
+    // Before loading, so no error is missed.
+    handle.send(json!({"command": ["request_log_messages", "error"]}).to_string());
     handle.loadfile(initial_url);
     for (id, name) in [
         (1, "time-pos"),
@@ -1186,6 +1197,20 @@ mod tests {
     }
 
     #[test]
+    fn only_extractor_errors_are_read_from_the_log() {
+        let line = |prefix: &str, text: &str| {
+            json!({"event": "log-message", "prefix": prefix, "level": "error", "text": text})
+                .to_string()
+        };
+        assert!(matches!(
+            parse_event_line(&line("ytdl_hook", "ERROR: [youtube] x: Sign in\n")),
+            Some(PlayerEvent::ExtractorError(text)) if text == "ERROR: [youtube] x: Sign in"
+        ));
+        assert!(parse_event_line(&line("ytdl_hook", "youtube-dl failed")).is_none());
+        assert!(parse_event_line(&line("cplayer", "ERROR: other")).is_none());
+    }
+
+    #[test]
     fn command_builders_serialise_expected_json() {
         assert_eq!(
             set_property("pause", json!(true)),
@@ -1222,9 +1247,9 @@ mod tests {
             use std::io::BufRead as _;
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut received: Vec<String> = Vec::new();
-            // loadfile + 9 observers, then one client command.
+            // log request + loadfile + 9 observers, then one client command.
             let mut line = String::new();
-            for _ in 0..11 {
+            for _ in 0..12 {
                 line.clear();
                 if reader.read_line(&mut line).unwrap() == 0 {
                     break;

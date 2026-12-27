@@ -187,6 +187,7 @@ impl VeytuneApp {
                 session.video_h = 0;
                 session.seek_on_load = std::mem::take(&mut self.pending_seek);
                 session.chapters.clear();
+                session.extractor_error = None;
                 session.subtitles.clear();
                 session.pick_auto = self.auto_captions;
                 // A track number picked before would mean another language.
@@ -328,6 +329,7 @@ impl VeytuneApp {
                             chapters: Vec::new(),
                             subtitles: Vec::new(),
                             pick_auto: self.auto_captions,
+                            extractor_error: None,
                             ipc: ipc_path,
                         });
                         self.pending_seek = 0.0;
@@ -395,7 +397,6 @@ impl VeytuneApp {
                     );
                     ui.add_sized([34.0, 24.0], egui::Button::new("⛶").small());
                     ui.add_sized([34.0, 24.0], egui::Button::new("📷").small());
-                    ui.add_sized([34.0, 24.0], egui::Button::new("⚡").small());
                     ui.add_sized(
                         [34.0, 24.0],
                         egui::Button::new(RichText::new(quality_label).size(9.0).strong()).small(),

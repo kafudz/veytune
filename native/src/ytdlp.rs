@@ -333,6 +333,19 @@ struct CapturedOutput {
     stderr: Vec<u8>,
 }
 
+/// The upstream release our packages install.
+const PACKAGED_YT_DLP: &str = "/usr/lib/veytune/yt-dlp";
+
+/// The user's own copy (which `yt-dlp -U` can update), else the packaged
+/// one, else whatever `PATH` offers.
+fn default_executable(home: Option<PathBuf>, packaged: &Path) -> PathBuf {
+    home.map(|home| home.join(".local/bin/yt-dlp"))
+        .into_iter()
+        .chain([packaged.to_owned()])
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("yt-dlp"))
+}
+
 impl YtDlp {
     pub fn new() -> Self {
         // VEYTUNE_YT_DLP_PATH preferred; RUSTUBE_/FREETUBE_ (pre-rename) still honoured.
@@ -340,7 +353,7 @@ impl YtDlp {
             .or_else(|| std::env::var_os("RUSTUBE_YT_DLP_PATH"))
             .or_else(|| std::env::var_os("FREETUBE_YT_DLP_PATH"))
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("yt-dlp"));
+            .unwrap_or_else(|| default_executable(dirs::home_dir(), Path::new(PACKAGED_YT_DLP)));
         Self { executable }
     }
 
@@ -1451,5 +1464,26 @@ null
         assert!(result.unwrap_err().to_string().contains("cancelled"));
         assert!(start.elapsed() < Duration::from_secs(5));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod executable_tests {
+    use super::default_executable;
+    use std::path::PathBuf;
+
+    #[test]
+    fn own_copy_beats_packaged_beats_path() {
+        let root = std::env::temp_dir().join(format!("veytune-exe-{}", std::process::id()));
+        let packaged = root.join("packaged");
+        let own = root.join(".local/bin/yt-dlp");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        let pick = || default_executable(Some(root.clone()), &packaged);
+        assert_eq!(pick(), PathBuf::from("yt-dlp"));
+        std::fs::write(&packaged, "").unwrap();
+        assert_eq!(pick(), packaged);
+        std::fs::write(&own, "").unwrap();
+        assert_eq!(pick(), own);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

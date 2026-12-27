@@ -86,7 +86,7 @@ See [`native/MIGRATION_STATUS.md`](native/MIGRATION_STATUS.md) for the component
 
 ## Install
 
-Runtime dependencies: `yt-dlp`, QuickJS (`qjs`, Arch package `quickjs-ng`), `mpv`, `ffmpeg` (recommended for merging streams), plus `curl` (thumbnail fetching) and a system DejaVu font for sidebar icon glyphs.
+Runtime dependencies: `yt-dlp` (the `packaging/` builds bring the upstream release, so Deno is not installed), QuickJS (`qjs`, Arch package `quickjs-ng`), `mpv`, `ffmpeg` (recommended for merging streams), plus `curl` (thumbnail fetching) and a system DejaVu font for sidebar icon glyphs.
 
 ### Arch Linux
 
@@ -123,7 +123,7 @@ cargo build --release
 
 Optional start page or video: `veytune --tab subscriptions`, `veytune --video <video-id>`.
 
-`yt-dlp` must be on `PATH`, or set `VEYTUNE_YT_DLP_PATH` (the pre-rename `RUSTUBE_YT_DLP_PATH`/`FREETUBE_YT_DLP_PATH` are still honoured). Playback needs `mpv`.
+Veytune uses `~/.local/bin/yt-dlp` if present, then the copy its package installs, then `yt-dlp` on `PATH`. You can also set `VEYTUNE_YT_DLP_PATH` (the pre-rename `RUSTUBE_YT_DLP_PATH`/`FREETUBE_YT_DLP_PATH` are still honoured) to choose one. Playback needs `mpv`.
 
 ## Data and migration
 
