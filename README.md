@@ -90,7 +90,7 @@ Runtime dependencies: `yt-dlp`, QuickJS (`qjs`, Arch package `quickjs-ng`), `mpv
 
 ### Arch Linux
 
-Release package (from the `v0.5.4` tag):
+Release package (from the `v0.5.5` tag):
 
 ```sh
 # copy native/PKGBUILD into a clean directory, then:
