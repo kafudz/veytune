@@ -24,7 +24,7 @@ Thumbnails are fetched from allowlisted image hosts (i.ytimg.com, *.googleuserco
 - On a video thumbnail or title (grids, search results, history, playlists, Up next): **Open in new window** or **Copy link**
 - On a sidebar entry: **Open in new window** starts another window on that page
 
-Each window is a separate process with its own player. Windows share the settings and library files; saves are locked and merged, and a window shows the others' changes after a restart.
+Each window is a separate process with its own player. Windows share the settings and library files; saves are locked and merged, and open windows pick up each other's changes within about two seconds.
 
 ### Home, channels and chapters
 

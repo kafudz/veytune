@@ -1,5 +1,5 @@
 //! Playback: mpv spawn/control, player bars (in-flow and pinned),
-//! quality/perf application, screenshots, PiP exit.
+//! quality application, screenshots, PiP exit.
 
 use super::*;
 
@@ -100,7 +100,7 @@ impl VeytuneApp {
     /// Change the playback quality preference and restart the current
     /// video at the chosen format (position preserved via `pending_seek`).
     /// Restart the current video (position preserved) so spawn-time mpv
-    /// options — quality format, performance preset — take effect.
+    /// options, such as the quality format, take effect.
     pub(super) fn restart_current_playback(&mut self) {
         let Some(session) = &self.player else {
             return;
@@ -119,14 +119,6 @@ impl VeytuneApp {
         self.settings.quality_override = quality;
         if let Err(error) = storage::save_settings(&self.settings) {
             eprintln!("veytune: could not save quality preference: {error}");
-        }
-        self.restart_current_playback();
-    }
-
-    pub(super) fn apply_perf(&mut self, preset: String) {
-        self.settings.performance = preset;
-        if let Err(error) = storage::save_settings(&self.settings) {
-            eprintln!("veytune: could not save performance preset: {error}");
         }
         self.restart_current_playback();
     }
@@ -233,10 +225,7 @@ impl VeytuneApp {
             }
         }
         command.arg("--screenshot-format=png");
-        // Performance preset (includes OpenGL VO args when embedded:
-        // mpv's default Vulkan VO cannot create a swapchain on the
-        // GL-visual child window — see player::performance_args).
-        for arg in crate::player::performance_args(&self.settings.performance, wid.is_some()) {
+        for arg in crate::player::performance_args(wid.is_some()) {
             command.arg(arg);
         }
         // IPC socket for integrated control (Unix; see player module).
@@ -353,7 +342,6 @@ impl VeytuneApp {
         embed_present: bool,
         pip_active: bool,
         pip_width: u32,
-        perf_open: bool,
         quality_open: bool,
         screenshot_open: bool,
         quality_label: &str,
@@ -392,11 +380,9 @@ impl VeytuneApp {
         };
         let mut stop_clicked = false;
         let mut pip_toggle = false;
-        let mut perf_toggle = false;
         let mut quality_toggle = false;
         let mut fullscreen_toggle = false;
         let mut quality_pick: Option<String> = None;
-        let mut perf_pick: Option<String> = None;
         let mut pip_size_pick: Option<u32> = None;
         let mut screenshot_toggle = false;
         let mut screenshot_pick: Option<u32> = None;
@@ -428,7 +414,7 @@ impl VeytuneApp {
             {
                 pip_toggle = true;
             }
-            // (single toolbar row: transport + skip/speed/loop/fullscreen/perf/quality)
+            // (single toolbar row: transport + skip/speed/loop/fullscreen/quality)
             if ui
                 .add_sized([34.0, 24.0], egui::Button::new("‹10").small())
                 .clicked()
@@ -487,19 +473,6 @@ impl VeytuneApp {
             {
                 screenshot_toggle = true;
             }
-            if ui
-                .add_sized(
-                    [34.0, 24.0],
-                    egui::Button::new(RichText::new("⚡").size(11.0)).fill(if perf_open {
-                        theme::p().accent
-                    } else {
-                        Color32::TRANSPARENT
-                    }),
-                )
-                .clicked()
-            {
-                perf_toggle = true;
-            }
             if let Some(res) = Self::resolution_label(session) {
                 ui.label(RichText::new(res).size(9.0).color(theme::p().text_dim));
             }
@@ -518,19 +491,6 @@ impl VeytuneApp {
         });
         // Inline expanding selector rows (popups would be hidden under the
         // embedded mpv X window, which composites above egui popups).
-        if perf_open {
-            ui.horizontal(|ui| {
-                for (value, label) in [
-                    ("balanced", "Balanced"),
-                    ("lowcpu", "Low CPU"),
-                    ("quality", "Quality"),
-                ] {
-                    if ui.small_button(label).clicked() {
-                        perf_pick = Some(value.to_owned());
-                    }
-                }
-            });
-        }
         if quality_open {
             ui.horizontal_wrapped(|ui| {
                 for (value, label) in QUALITY_CHOICES {
@@ -594,12 +554,10 @@ impl VeytuneApp {
         }
         PlayerActions {
             pip_toggle,
-            perf_toggle,
             quality_toggle,
             stop: stop_clicked,
             fullscreen_toggle,
             quality_pick,
-            perf_pick,
             pip_size: pip_size_pick,
             screenshot_toggle,
             screenshot_pick,
@@ -863,24 +821,15 @@ impl VeytuneApp {
     }
 
     pub(super) fn apply_player_actions(&mut self, ctx: &egui::Context, actions: PlayerActions) {
-        if actions.perf_toggle {
-            self.perf_open = !self.perf_open;
-            if self.perf_open {
-                self.quality_open = false;
-                self.screenshot_open = false;
-            }
-        }
         if actions.quality_toggle {
             self.quality_open = !self.quality_open;
             if self.quality_open {
-                self.perf_open = false;
                 self.screenshot_open = false;
             }
         }
         if actions.screenshot_toggle {
             self.screenshot_open = !self.screenshot_open;
             if self.screenshot_open {
-                self.perf_open = false;
                 self.quality_open = false;
             }
         }
@@ -933,12 +882,6 @@ impl VeytuneApp {
                 self.apply_quality(quality);
             }
         }
-        if let Some(preset) = actions.perf_pick {
-            self.perf_open = false;
-            if preset != self.settings.performance {
-                self.apply_perf(preset);
-            }
-        }
         if actions.stop {
             self.stop_player();
             self.status_message = "Playback stopped".to_owned();
@@ -968,7 +911,6 @@ impl VeytuneApp {
                 let embed_present = self.embed.is_some();
                 let pip_active = self.pip;
                 let pip_width = self.embed.as_ref().map(|e| e.pip_width()).unwrap_or(320);
-                let perf_open = self.perf_open;
                 let quality_open = self.quality_open;
                 let screenshot_open = self.screenshot_open;
                 let quality_label = Self::quality_button_label(&self.settings.quality_override);
@@ -977,7 +919,6 @@ impl VeytuneApp {
                     embed_present,
                     pip_active,
                     pip_width,
-                    perf_open,
                     quality_open,
                     screenshot_open,
                     &quality_label,

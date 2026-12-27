@@ -36,13 +36,13 @@ Trending: YouTube removed `/feed/trending`, so the page tries yt-dlp and falls b
 
 ## Storage
 
-`settings.json`, `library.json` and `downloads.json` are written through `src/persist.rs`: an exclusive file lock, a three-way merge with changes other windows made, owner-only atomic writes and three rotating backups. A damaged file is restored from backup; an unreadable one is never overwritten. A window shows another window's changes after a restart.
+`settings.json`, `library.json` and `downloads.json` are written through `src/persist.rs`: an exclusive file lock, a three-way merge with changes other windows made, owner-only atomic writes and three rotating backups. A damaged file is restored from backup; an unreadable one is never overwritten. Open windows pick up each other's changes within about two seconds.
 
 ## Player decision
 
 **One persistent mpv process, combined into the app via its JSON IPC socket** (`src/player.rs`): the first Play launches mpv with `--input-ipc-server`, later Plays `loadfile` into the same process, and an in-app player bar drives play/pause, seek, and volume while `time-pos`/`duration` events record watch progress into history.
 
-**Player controls**: two-row bar — transport/seek/volume plus ±10s skip, speed presets (0.5–2×), loop, fullscreen, screenshot (to `~/Pictures`), live stream dimensions, PiP (X11), and a **quality menu** (Auto/settings-cap, 2160p…240p, audio-only) persisted in settings; switching quality respawns mpv at the chosen yt-dlp format and seeks back to the previous position.
+**Player controls**: two-row bar — transport/seek/volume plus ±10s skip, speed presets (0.5–2×), loop, fullscreen, screenshot (to `~/Pictures`), live stream dimensions, PiP (X11), and a **quality menu** (Auto/settings-cap, 2160p…240p, audio-only) persisted in settings; switching quality respawns mpv at the chosen yt-dlp format and seeks back to the previous position. Performance settings are chosen automatically from the machine.
 
 **Video surface: embedded on X11, own-window elsewhere.** When the app runs on X11 (detected from the native window handle), it creates an X11 child window inside its Watch-page player area and hands it to mpv via `--wid`, syncing geometry each frame (physical pixels) and mapping/unmapping it with the Watch tab. Two findings from bringing this up: mpv's default Vulkan VO (`gpu-next`/libplacebo) cannot create a swapchain on a child window carrying the parent's GL visual (`VK_ERROR_INITIALIZATION_FAILED`, black surface), and `--vo=gpu` alone still routes to libplacebo — embedded mode therefore forces `--vo=gpu --gpu-api=opengl`. On Wayland (no `--wid` equivalent) and Windows (no std IPC client), playback falls back to mpv's own window with the same IPC control where available. Cost accepted: no PiP; a pure-Rust player stack would not match mpv's codec coverage, so libmpv embedding remains the only future step if Wayland needs it.
 

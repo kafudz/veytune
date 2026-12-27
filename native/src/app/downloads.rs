@@ -218,6 +218,54 @@ impl VeytuneApp {
         });
     }
 
+    /// Take over entries other windows added, finished or removed.
+    pub(super) fn sync_downloads(&mut self) {
+        let Some(path) = list_path() else {
+            return;
+        };
+        // A window that closed mid-download changes no file.
+        let orphaned = self
+            .downloads
+            .iter()
+            .any(|t| t.elsewhere() && !is_running_veytune(t.owner));
+        let merged = if crate::persist::changed(&path) {
+            let ours = DownloadList {
+                items: self.downloads.iter().map(DownloadTask::record).collect(),
+            };
+            crate::persist::refresh(&path, &ours)
+        } else {
+            None
+        };
+        if let Some(list) = merged {
+            let mut old = std::mem::take(&mut self.downloads);
+            for record in list.items {
+                let existing = old.iter().position(|t| t.key == record.id);
+                let task = match existing.map(|i| old.remove(i)) {
+                    // Ours: the running worker is the authority.
+                    Some(task) if task.owner == std::process::id() => task,
+                    found => {
+                        let id = found.map_or_else(
+                            || {
+                                self.next_task_id += 1;
+                                self.next_task_id
+                            },
+                            |t| t.id,
+                        );
+                        let running = is_running_veytune(record.owner);
+                        restore(record, running, id)
+                    }
+                };
+                self.downloads.push(task);
+            }
+        } else if orphaned {
+            for task in &mut self.downloads {
+                if task.elsewhere() && !is_running_veytune(task.owner) {
+                    *task = restore(task.record(), false, task.id);
+                }
+            }
+        }
+    }
+
     pub(super) fn save_downloads(&mut self) {
         let Some(path) = list_path() else {
             return;

@@ -318,7 +318,6 @@ impl VeytuneApp {
                     let embed_present = self.embed.is_some();
                     let pip_active = self.pip;
                     let pip_width = self.embed.as_ref().map(|e| e.pip_width()).unwrap_or(320);
-                    let perf_open = self.perf_open;
                     let quality_open = self.quality_open;
                     let screenshot_open = self.screenshot_open;
                     let quality_label = Self::quality_button_label(&self.settings.quality_override);
@@ -327,7 +326,6 @@ impl VeytuneApp {
                         embed_present,
                         pip_active,
                         pip_width,
-                        perf_open,
                         quality_open,
                         screenshot_open,
                         &quality_label,

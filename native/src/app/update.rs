@@ -627,6 +627,7 @@ impl eframe::App for VeytuneApp {
         let ctx = &ui.ctx().clone();
         ctx.set_zoom_factor(self.settings.ui_scale.clamp(0.7, 1.6));
         self.receive_background_events(ctx);
+        self.sync_other_windows(ctx);
         let warnings = crate::persist::take_warnings();
         if !warnings.is_empty() {
             self.error_message = Some(warnings.join("  "));

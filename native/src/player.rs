@@ -955,19 +955,38 @@ impl X11Embed {
     }
 }
 
-/// Playback-performance mpv arguments for a preset:
-/// - `"balanced"`: VAAPI-first hardware decode with auto-safe fallback.
-/// - `"lowcpu"`: same decode path plus software-decoder fast paths
-///   (skip loop filter — the single biggest software-decode saving),
-///   frame-drop instead of catch-up spirals, bilinear scaling, and a
-///   larger demuxer buffer for steadier streaming.
-/// - `"quality"`: high-quality scalers (GPU cost, negligible CPU change).
+/// Whether this machine needs the light settings: no graphics device to
+/// decode on, or few CPU threads for when a codec falls back to software.
+fn is_low_power(has_gpu: bool, threads: usize) -> bool {
+    !has_gpu || threads <= 4
+}
+
+fn has_gpu() -> bool {
+    // Only Linux exposes this; elsewhere assume there is one.
+    !cfg!(target_os = "linux")
+        || std::fs::read_dir("/dev/dri").is_ok_and(|devices| {
+            devices
+                .flatten()
+                .any(|d| d.file_name().to_string_lossy().starts_with("renderD"))
+        })
+}
+
+/// mpv performance arguments, chosen for this machine.
+pub fn performance_args(embedded: bool) -> Vec<String> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    args_for(is_low_power(has_gpu(), threads), embedded)
+}
+
+/// Hardware decoding always (VA-API first). Weaker machines also get cheap
+/// scaling, software-decoder shortcuts (they do nothing while decoding in
+/// hardware), frame dropping and a larger stream buffer.
 ///
-/// Embedded mode always forces OpenGL VO (see app.rs wid notes).
-pub fn performance_args(preset: &str, embedded: bool) -> Vec<String> {
-    let mut args: Vec<String> = ["--hwdec=vaapi,auto-safe".to_owned()].into_iter().collect();
-    match preset {
-        "lowcpu" => args.extend(
+/// Embedded mode always forces OpenGL VO: mpv's default Vulkan VO cannot
+/// create a swapchain on the embedded child window.
+fn args_for(low_power: bool, embedded: bool) -> Vec<String> {
+    let mut args = vec!["--hwdec=vaapi,auto-safe".to_owned()];
+    if low_power {
+        args.extend(
             [
                 "--vd-lavc-fast",
                 "--vd-lavc-skiploopfilter=all",
@@ -977,19 +996,8 @@ pub fn performance_args(preset: &str, embedded: bool) -> Vec<String> {
                 "--cscale=bilinear",
                 "--demuxer-max-bytes=256M",
             ]
-            .iter()
-            .map(|s| s.to_string()),
-        ),
-        "quality" => args.extend(
-            [
-                "--scale=ewa_lanczossharp",
-                "--dscale=mitchell",
-                "--cscale=ewa_lanczossharp",
-            ]
-            .iter()
-            .map(|s| s.to_string()),
-        ),
-        _ => {}
+            .map(str::to_owned),
+        );
     }
     if embedded {
         args.push("--vo=gpu".to_owned());
@@ -1043,26 +1051,14 @@ mod tests {
     }
 
     #[test]
-    fn performance_presets() {
-        use super::performance_args;
-        let balanced = performance_args("balanced", false);
-        assert_eq!(balanced, ["--hwdec=vaapi,auto-safe"]);
-        let embedded = performance_args("balanced", true);
-        assert!(embedded.contains(&"--vo=gpu".to_owned()));
-        assert!(embedded.contains(&"--gpu-api=opengl".to_owned()));
-        let low = performance_args("lowcpu", false);
-        assert!(
-            low.iter().any(|a| a == "--vd-lavc-skiploopfilter=all"),
-            "{low:?}"
-        );
-        assert!(low.iter().any(|a| a == "--framedrop=vo"), "{low:?}");
-        let quality = performance_args("quality", false);
-        assert!(
-            quality.iter().any(|a| a.contains("ewa_lanczos")),
-            "{quality:?}"
-        );
-        // Unknown presets fall back to balanced.
-        assert_eq!(performance_args("bogus", false), balanced);
+    fn performance_is_chosen_from_the_machine() {
+        use super::{args_for, is_low_power};
+        assert!(is_low_power(false, 16));
+        assert!(is_low_power(true, 4));
+        assert!(!is_low_power(true, 8));
+        assert_eq!(args_for(false, false), ["--hwdec=vaapi,auto-safe"]);
+        assert!(args_for(true, false).contains(&"--framedrop=vo".to_owned()));
+        assert!(args_for(false, true).contains(&"--gpu-api=opengl".to_owned()));
     }
 
     #[test]

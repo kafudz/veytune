@@ -5,6 +5,10 @@ use crate::model::CommunityPost;
 use crate::ytdlp::{is_valid_channel_id, set_pdeathsig};
 use serde_json::{json, Value};
 use std::process::{Command, Stdio};
+use std::sync::{
+    atomic::{AtomicBool, Ordering::Relaxed},
+    OnceLock,
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub type PostsReply = (String, Result<Vec<CommunityPost>, String>);
@@ -12,29 +16,67 @@ pub type PostsReply = (String, Result<Vec<CommunityPost>, String>);
 const ENDPOINT: &str = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false";
 /// Selects the Posts tab of a channel.
 const POSTS_TAB: &str = "EgVwb3N0c_IGBAoCSgA%3D";
+/// Known-good web client version, tried first.
 const CLIENT_VERSION: &str = "2.20261201.00.00";
+/// Set once the built-in version has returned posts: it still works, so a
+/// channel without posts needs no second request.
+static BUILT_IN_WORKS: AtomicBool = AtomicBool::new(false);
+/// Set once only the current version returned posts.
+static PREFER_CURRENT: AtomicBool = AtomicBool::new(false);
+/// The version youtube.com serves now, looked up at most once.
+static CURRENT_VERSION: OnceLock<Option<String>> = OnceLock::new();
 
 /// The newest posts of one channel.
 pub fn fetch(channel_id: &str) -> Result<Vec<CommunityPost>, String> {
     if !is_valid_channel_id(channel_id) {
         return Err("Invalid channel ID".to_owned());
     }
-    let body = json!({
-        "context": { "client": {
-            "clientName": "WEB",
-            "clientVersion": CLIENT_VERSION,
-            "hl": "en",
-            "gl": "US",
-        }},
-        "browseId": channel_id,
-        "params": POSTS_TAB,
-    })
-    .to_string();
+    let current = || CURRENT_VERSION.get_or_init(current_version).clone();
+    if PREFER_CURRENT.load(Relaxed) {
+        if let Some(version) = current() {
+            return request(channel_id, &version);
+        }
+    }
+    let first = request(channel_id, CLIENT_VERSION);
+    if matches!(&first, Ok(posts) if !posts.is_empty()) {
+        BUILT_IN_WORKS.store(true, Relaxed);
+    }
+    if BUILT_IN_WORKS.load(Relaxed) {
+        return first;
+    }
+    match current().filter(|version| version != CLIENT_VERSION) {
+        Some(version) => match request(channel_id, &version) {
+            Ok(posts) if !posts.is_empty() => {
+                PREFER_CURRENT.store(true, Relaxed);
+                Ok(posts)
+            }
+            _ => first,
+        },
+        None => first,
+    }
+}
+
+/// Read the client version out of YouTube's home page.
+fn current_version() -> Option<String> {
+    let page = curl(&["https://www.youtube.com/"]).ok()?;
+    version_in(&String::from_utf8_lossy(&page))
+}
+
+fn version_in(page: &str) -> Option<String> {
+    let (_, rest) = page.split_once("\"INNERTUBE_CLIENT_VERSION\":\"")?;
+    let (version, _) = rest.split_once('"')?;
+    let plausible = version.starts_with("2.")
+        && version.len() <= 32
+        && version.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    plausible.then(|| version.to_owned())
+}
+
+/// HTTPS only and no redirects: requests stay on the host named.
+fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
     let mut command = Command::new("curl");
     set_pdeathsig(&mut command);
     let output = command
         .args([
-            // No -L: the request stays on the host named above.
             "-fsS",
             "--proto",
             "=https",
@@ -43,21 +85,39 @@ pub fn fetch(channel_id: &str) -> Result<Vec<CommunityPost>, String> {
             "20",
             "--max-filesize",
             "8388608",
-            "-H",
-            "Content-Type: application/json",
-            "-H",
-            "Origin: https://www.youtube.com",
-            "--data-raw",
-            &body,
-            ENDPOINT,
         ])
+        .args(args)
         .stdin(Stdio::null())
         .output()
         .map_err(|error| format!("could not start curl: {error}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
     }
-    let data: Value = serde_json::from_slice(&output.stdout)
+    Ok(output.stdout)
+}
+
+fn request(channel_id: &str, version: &str) -> Result<Vec<CommunityPost>, String> {
+    let body = json!({
+        "context": { "client": {
+            "clientName": "WEB",
+            "clientVersion": version,
+            "hl": "en",
+            "gl": "US",
+        }},
+        "browseId": channel_id,
+        "params": POSTS_TAB,
+    })
+    .to_string();
+    let answer = curl(&[
+        "-H",
+        "Content-Type: application/json",
+        "-H",
+        "Origin: https://www.youtube.com",
+        "--data-raw",
+        &body,
+        ENDPOINT,
+    ])?;
+    let data: Value = serde_json::from_slice(&answer)
         .map_err(|error| format!("unreadable answer from YouTube: {error}"))?;
     if data.get("contents").is_none() && data.get("metadata").is_none() {
         return Err("unexpected answer from YouTube".to_owned());
@@ -211,6 +271,14 @@ fn count(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_version_is_read_from_the_page() {
+        let page = r#"ytcfg.set({"INNERTUBE_CLIENT_VERSION":"2.20270102.01.00","x":1})"#;
+        assert_eq!(version_in(page).as_deref(), Some("2.20270102.01.00"));
+        assert_eq!(version_in(r#""INNERTUBE_CLIENT_VERSION":"<script>""#), None);
+        assert_eq!(version_in("consent page"), None);
+    }
 
     #[test]
     fn reads_posts_and_reposts() {

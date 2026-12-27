@@ -26,6 +26,54 @@ pub trait Stored: Serialize + DeserializeOwned + Default {
 static BASES: Mutex<Option<HashMap<PathBuf, Option<Value>>>> = Mutex::new(None);
 static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Identity of a file's contents as of the last time we agreed with it.
+static SEEN: Mutex<Option<HashMap<PathBuf, Option<Stamp>>>> = Mutex::new(None);
+
+type Stamp = (std::time::SystemTime, u64, u64);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = fs::metadata(path).ok()?;
+    // Atomic replacement gives every save a new inode.
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(not(unix))]
+    let inode = 0;
+    Some((meta.modified().ok()?, meta.len(), inode))
+}
+
+fn mark_seen(path: &Path, stamp: Option<Stamp>) {
+    lock(&SEEN)
+        .get_or_insert_with(HashMap::new)
+        .insert(path.to_path_buf(), stamp);
+}
+
+/// Whether the file may hold changes from another window. Only a `stat`.
+pub fn changed(path: &Path) -> bool {
+    let current = stamp(path);
+    current.is_some() && lock(&SEEN).as_ref().and_then(|seen| seen.get(path)) != Some(&current)
+}
+
+/// `current` with other windows' changes merged in, or `None` if there are
+/// none. Nothing of ours may still be queued for writing when this runs.
+pub fn refresh<T: Stored>(path: &Path, current: &T) -> Option<T> {
+    let mut bases = lock(&BASES);
+    let base = bases.as_mut()?.get_mut(path)?.as_mut()?;
+    // Taken before reading: a write in between is seen next time.
+    let seen = stamp(path);
+    let disk: T = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    mark_seen(path, seen);
+    let disk = serde_json::to_value(disk).ok()?;
+    if disk == *base {
+        return None;
+    }
+    let ours = serde_json::to_value(current).ok()?;
+    let mut merged: T = serde_json::from_value(merge(Some(base), &ours, &disk, "")).ok()?;
+    merged.normalize();
+    // What is on disk is now common ground; our unsaved edits stay edits.
+    *base = disk;
+    (serde_json::to_value(&merged).ok()? != ours).then_some(merged)
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
@@ -181,6 +229,10 @@ fn save_merged<T: Stored>(path: &Path, base: Option<&Value>, value: &T) -> Resul
     merged.normalize();
     let bytes = serde_json::to_vec_pretty(&merged).context("could not serialize")?;
     write_atomic(path, &bytes)?;
+    // If nothing foreign was merged in, there is nothing to reload.
+    if serde_json::to_value(&merged).is_ok_and(|written| written == ours) {
+        mark_seen(path, stamp(path));
+    }
     Ok(ours)
 }
 
@@ -411,6 +463,30 @@ mod tests {
         ids.sort_unstable();
         assert_eq!(ids, ["UCa", "UCa2"]);
         assert_eq!(disk.playlists[0].videos.len(), 2);
+    }
+
+    #[test]
+    fn an_open_window_picks_up_other_windows_changes() {
+        let path = scratch("refresh");
+        let mut start = LibraryState::default();
+        start.subscribe(channel("UCold"));
+        save_merged(&path, None, &start).unwrap();
+        let mut a: LibraryState = load(&path, &path);
+        assert!(refresh(&path, &a).is_none());
+
+        let mut b = read(&path);
+        b.unsubscribe("UCold");
+        b.subscribe(channel("UCb"));
+        write_atomic(&path, &serde_json::to_vec(&b).unwrap()).unwrap();
+        a.subscribe(channel("UCa")); // not saved yet
+        assert!(changed(&path));
+        let a2 = refresh(&path, &a).unwrap();
+        let mut ids: Vec<_> = a2.subscriptions.iter().map(|c| c.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["UCa", "UCb"]);
+        assert!(!changed(&path));
+        save(&path, &a2).unwrap();
+        assert_eq!(read(&path).subscriptions.len(), 2);
     }
 
     #[test]

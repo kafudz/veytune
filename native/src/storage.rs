@@ -39,9 +39,6 @@ pub struct Settings {
     /// Player quality preference: `"auto"` (settings cap), a height cap
     /// (`"1080"`, `"720"`, …), or `"audio"` (audio-only).
     pub quality_override: String,
-    /// Player performance preset: `"balanced"`, `"lowcpu"`, or `"quality"`
-    /// (see `player::performance_args`).
-    pub performance: String,
     /// UI scale (fonts & interface), applied via egui zoom. 1.0 =
     /// default; clamped to 0.7..=1.6 when applied.
     pub ui_scale: f32,
@@ -74,7 +71,6 @@ impl Default for Settings {
             proxy_url: String::new(),
             invidious_instance: String::new(),
             quality_override: "auto".to_owned(),
-            performance: "balanced".to_owned(),
             ui_scale: 1.0,
             autoplay: true,
             theme: default_theme(),
@@ -744,6 +740,23 @@ pub fn load_library() -> LibraryState {
 
 pub fn save_library(library: &LibraryState) -> Result<()> {
     persist::save(&library_path(), library)
+}
+
+/// The library with other windows' changes, if they made any. Queued
+/// writes must be flushed first.
+pub fn refresh_library(current: &LibraryState) -> Option<LibraryState> {
+    persist::refresh(&library_path(), current)
+}
+
+pub fn library_changed() -> bool {
+    persist::changed(&library_path())
+}
+
+pub fn refresh_settings(current: &Settings) -> Option<Settings> {
+    let path = settings_path();
+    persist::changed(&path)
+        .then(|| persist::refresh(&path, current))
+        .flatten()
 }
 
 /// Writes the library off the UI thread.

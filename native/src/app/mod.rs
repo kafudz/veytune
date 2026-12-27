@@ -317,12 +317,10 @@ impl Workers {
 #[derive(Default)]
 struct PlayerActions {
     pip_toggle: bool,
-    perf_toggle: bool,
     quality_toggle: bool,
     stop: bool,
     fullscreen_toggle: bool,
     quality_pick: Option<String>,
-    perf_pick: Option<String>,
     pip_size: Option<u32>,
     screenshot_toggle: bool,
     screenshot_pick: Option<u32>,
@@ -350,6 +348,37 @@ struct PlayerSession {
     chapters: Vec<(f64, String)>,
     /// Control socket, removed when the session ends.
     ipc: Option<PathBuf>,
+}
+
+/// How often open windows look for each other's changes.
+const SYNC_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl VeytuneApp {
+    /// Show what other windows saved, without a restart.
+    fn sync_other_windows(&mut self, ctx: &egui::Context) {
+        // egui sleeps when idle, so ask to be woken for the next look.
+        ctx.request_repaint_after(SYNC_EVERY);
+        if self.last_sync.elapsed() < SYNC_EVERY {
+            return;
+        }
+        self.last_sync = std::time::Instant::now();
+        if storage::library_changed() {
+            // An older queued snapshot must not be written after the merge.
+            self.flush_library();
+            if let Some(library) = storage::refresh_library(&self.library) {
+                self.library = library;
+            }
+        }
+        if let Some(settings) = storage::refresh_settings(&self.settings) {
+            let looks = (&settings.theme, &settings.custom_colors)
+                != (&self.settings.theme, &self.settings.custom_colors);
+            self.settings = settings;
+            if looks {
+                theme::apply(ctx, &self.settings.theme, &self.settings.custom_colors);
+            }
+        }
+        self.sync_downloads();
+    }
 }
 
 impl Drop for VeytuneApp {
@@ -800,6 +829,8 @@ pub struct VeytuneApp {
     thumb_failed: std::collections::HashMap<String, std::time::Instant>,
     /// Loaded thumbnails, oldest first, for eviction.
     thumb_order: std::collections::VecDeque<String>,
+    /// When we last looked for other windows' changes.
+    last_sync: std::time::Instant,
     /// Community posts shown so far ("Show more" raises it).
     posts_shown: usize,
     thumb_sender: Sender<(String, Result<egui::ColorImage, String>)>,
@@ -846,7 +877,6 @@ pub struct VeytuneApp {
     trending_feed: CategoryFeed,
     history_confirm_clear: bool,
     quality_open: bool,
-    perf_open: bool,
     screenshot_open: bool,
     screenshot_receiver: Option<Receiver<Result<PathBuf, String>>>,
     egui_ctx: egui::Context,
@@ -1214,6 +1244,7 @@ impl VeytuneApp {
             thumb_loading: std::collections::HashSet::new(),
             thumb_failed: std::collections::HashMap::new(),
             thumb_order: std::collections::VecDeque::new(),
+            last_sync: std::time::Instant::now(),
             posts_shown: 50,
             thumb_sender: thumb_tx,
             thumb_receiver: thumb_rx,
@@ -1250,7 +1281,6 @@ impl VeytuneApp {
             trending_feed: CategoryFeed::default(),
             history_confirm_clear: false,
             quality_open: false,
-            perf_open: false,
             screenshot_open: false,
             screenshot_receiver: None,
             egui_ctx: cc.egui_ctx.clone(),
