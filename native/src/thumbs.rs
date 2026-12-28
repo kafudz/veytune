@@ -76,6 +76,7 @@ pub fn load<T>(
     // Partial files carry the process ID: two windows may share the cache.
     let part = |path: &Path| path.with_extension(format!("{}.part", std::process::id()));
     let mut command = Command::new("curl");
+    crate::ytdlp::set_pdeathsig(&mut command);
     command.args([
         // No -L: a redirect would leave the host allowlist.
         "-fsS",

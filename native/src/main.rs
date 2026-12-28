@@ -3,6 +3,7 @@ mod dearrow;
 mod feed;
 mod importer;
 mod invidious;
+mod lifecycle;
 mod model;
 mod persist;
 mod player;
@@ -39,6 +40,8 @@ fn main() -> eframe::Result<()> {
             _ => {}
         }
     }
+
+    lifecycle::handle_termination_signals();
 
     // Before anything spawns a thread or opens a connection.
     let settings = storage::load_settings();

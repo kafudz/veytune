@@ -1,6 +1,7 @@
 //! Downloads: starting yt-dlp downloads and the Downloads page.
 
 use super::*;
+use crate::lifecycle::{Reservation, Slots};
 use crate::persist::Stored;
 use serde::{Deserialize, Serialize};
 
@@ -103,6 +104,34 @@ impl DownloadTask {
     }
 }
 
+/// Downloads that run at once in a window; the rest wait their turn.
+static SLOTS: Slots = Slots::new(3);
+
+/// Claim the download of one video across all windows. `Ok(None)` if there
+/// is nowhere to keep the claim.
+fn reserve(video_id: &str) -> Result<Option<Reservation>, u32> {
+    let Some(dir) = storage::private_scratch_dir() else {
+        return Ok(None);
+    };
+    if !crate::ytdlp::is_valid_video_id(video_id) {
+        return Ok(None);
+    }
+    Reservation::acquire(&dir, video_id).map(Some)
+}
+
+/// The list on disk can be edited or damaged, so only a file yt-dlp would
+/// have named for this video is ever removed.
+fn is_download_of(path: &std::path::Path, video_id: &str) -> bool {
+    path.is_absolute()
+        && crate::ytdlp::is_valid_video_id(video_id)
+        && !path
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+        && path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().contains(&format!("[{video_id}]")))
+}
+
 /// Whether `name` is an unfinished piece of the planned file `target`
 /// (`.part`, `.ytdl`, fragments, per-format and merge files).
 fn is_partial_of(name: &str, target: &str) -> bool {
@@ -122,7 +151,9 @@ fn is_partial_of(name: &str, target: &str) -> bool {
 
 /// Remove what this task itself wrote: its finished file, or else the
 /// pieces of an unfinished one. Returns how many files went.
-fn remove_task_files(planned: Option<&str>, saved: Option<&str>) -> usize {
+fn remove_task_files(video_id: &str, planned: Option<&str>, saved: Option<&str>) -> usize {
+    let ours = |path: &str| is_download_of(std::path::Path::new(path), video_id);
+    let (planned, saved) = (planned.filter(|p| ours(p)), saved.filter(|p| ours(p)));
     if let Some(saved) = saved {
         return usize::from(std::fs::remove_file(saved).is_ok());
     }
@@ -164,6 +195,13 @@ impl VeytuneApp {
             return;
         }
 
+        // The list another window saved may be seconds old; this is not.
+        let Ok(reservation) = reserve(&video.id) else {
+            self.error_message = Some("This video is already downloading".to_owned());
+            self.current_tab = Tab::Downloads;
+            return;
+        };
+
         let task_id = self.next_task_id;
         self.next_task_id = self.next_task_id.wrapping_add(1);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -195,17 +233,31 @@ impl VeytuneApp {
         let max_height = self.settings.max_height;
         let sponsorblock = self.settings.sponsorblock;
         self.workers.spawn(move || {
-            if let Err(error) = ytdlp.download(
-                &url,
-                &destination,
-                &crate::ytdlp::DownloadOptions {
-                    max_height,
-                    sponsorblock,
-                },
-                task_id,
-                &events,
-                &cancel,
-            ) {
+            let slot = SLOTS.try_acquire().or_else(|| {
+                let _ = events.send(DownloadEvent {
+                    task_id,
+                    message: "Queued…".to_owned(),
+                    ..Default::default()
+                });
+                SLOTS.acquire(&cancel)
+            });
+            let result = match &slot {
+                Some(_) => ytdlp.download(
+                    &url,
+                    &destination,
+                    &crate::ytdlp::DownloadOptions {
+                        max_height,
+                        sponsorblock,
+                    },
+                    task_id,
+                    &events,
+                    &cancel,
+                ),
+                None => Err(anyhow::anyhow!("Download cancelled")),
+            };
+            // Released first, so that a retry or delete can claim it.
+            drop(reservation);
+            if let Err(error) = result {
                 let _ = events.send(DownloadEvent {
                     task_id,
                     progress: None,
@@ -295,7 +347,22 @@ impl VeytuneApp {
             task.status = "Deleting…".to_owned();
             return;
         }
-        let removed = remove_task_files(task.planned.as_deref(), task.saved.as_deref());
+        // Our own worker may still be letting go after it reported success.
+        let claim = match reserve(&task.video_id) {
+            Ok(claim) => claim,
+            Err(owner) if owner == std::process::id() => None,
+            Err(_) => {
+                task.delete_requested = false;
+                self.notify("Another window is downloading this video".to_owned());
+                return;
+            }
+        };
+        let removed = remove_task_files(
+            &task.video_id,
+            task.planned.as_deref(),
+            task.saved.as_deref(),
+        );
+        drop(claim);
         self.downloads.retain(|t| t.id != task_id);
         self.save_downloads();
         self.notify(format!("Deleted download ({removed} files removed)"));
@@ -464,29 +531,43 @@ impl VeytuneApp {
 mod tests {
     use super::*;
 
+    const ID: &str = "dQw4w9WgXcQ";
+
     #[test]
     fn delete_touches_only_this_tasks_files() {
         let dir = std::env::temp_dir().join(format!("veytune-delete-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = |name: &str| dir.join(name);
-        let kept = ["Song [abc].mkv", "My notes [abc].txt", "Song [abc].en.vtt"];
+        let kept = [
+            "Song [dQw4w9WgXcQ].mkv",
+            "My notes [dQw4w9WgXcQ].txt",
+            "Song [dQw4w9WgXcQ].en.vtt",
+        ];
         let pieces = [
-            "Song [abc].mkv.part",
-            "Song [abc].f137.mp4",
-            "Song [abc].f251.webm.part",
-            "Song [abc].mkv.ytdl",
+            "Song [dQw4w9WgXcQ].mkv.part",
+            "Song [dQw4w9WgXcQ].f137.mp4",
+            "Song [dQw4w9WgXcQ].f251.webm.part",
+            "Song [dQw4w9WgXcQ].mkv.ytdl",
         ];
         for name in kept.iter().chain(&pieces) {
             std::fs::write(file(name), b"x").unwrap();
         }
-        let planned = file("Song [abc].mkv");
+        let planned = file("Song [dQw4w9WgXcQ].mkv");
         let planned = planned.to_str().unwrap();
-        assert_eq!(remove_task_files(None, None), 0);
-        assert_eq!(remove_task_files(Some(planned), None), pieces.len());
+        assert_eq!(remove_task_files(ID, None, None), 0);
+        assert_eq!(remove_task_files(ID, Some(planned), None), pieces.len());
         assert!(kept.iter().all(|name| file(name).exists()));
-        assert_eq!(remove_task_files(Some(planned), Some(planned)), 1);
-        assert!(file("My notes [abc].txt").exists());
+        assert_eq!(remove_task_files(ID, Some(planned), Some(planned)), 1);
+        assert!(file("My notes [dQw4w9WgXcQ].txt").exists());
+        // A tampered list cannot point the delete at anything else.
+        let other = file("My notes [dQw4w9WgXcQ].txt");
+        let other = other.to_str().unwrap();
+        assert_eq!(remove_task_files("aaaaaaaaaaa", None, Some(other)), 0);
+        assert_eq!(remove_task_files("", None, Some(other)), 0);
+        let sneaky = format!("{}/x/../My notes [{ID}].txt", dir.display());
+        assert_eq!(remove_task_files(ID, None, Some(&sneaky)), 0);
+        assert!(file("My notes [dQw4w9WgXcQ].txt").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

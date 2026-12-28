@@ -15,8 +15,9 @@ impl VeytuneApp {
         let video_id = video.id.clone();
         let url = video.display_url();
         let ytdlp = self.ytdlp.clone();
+        let cancel = self.comments_cancel.clone();
         self.workers.spawn(move || {
-            let result = ytdlp.comments(&url, 20).map_err(|e| e.to_string());
+            let result = ytdlp.comments(&url, 20, &cancel).map_err(|e| e.to_string());
             let _ = sender.send((video_id, result));
         });
         self.status_message = "Loading comments (yt-dlp extraction can take a while)…".to_owned();

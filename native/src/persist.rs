@@ -167,7 +167,23 @@ fn backup_path(path: &Path, n: usize) -> PathBuf {
     path.with_extension(format!("backup-{n}.json"))
 }
 
+/// Held while a file or its backups change, across every window.
+fn lock_file(path: &Path) -> Result<fs::File> {
+    let guard = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .context("could not open the lock file")?;
+    guard.lock().context("could not lock the file")?;
+    Ok(guard)
+}
+
 fn rotate_backups(path: &Path, contents: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let _guard = lock_file(path)?;
     if fs::read(backup_path(path, 1)).is_ok_and(|newest| newest == contents) {
         return Ok(());
     }
@@ -200,13 +216,7 @@ pub fn save<T: Stored>(path: &Path, value: &T) -> Result<()> {
 fn save_merged<T: Stored>(path: &Path, base: Option<&Value>, value: &T) -> Result<Value> {
     let parent = path.parent().context("path has no parent directory")?;
     fs::create_dir_all(parent).context("could not create the config directory")?;
-    let guard = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path.with_extension("lock"))
-        .context("could not open the lock file")?;
-    guard.lock().context("could not lock the file")?;
+    let _guard = lock_file(path)?;
 
     let ours = serde_json::to_value(value).context("could not serialize")?;
     let disk = match fs::read(path) {
@@ -428,6 +438,23 @@ mod tests {
 
     fn read(path: &Path) -> LibraryState {
         serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn windows_starting_together_keep_the_backups_intact() {
+        let path = scratch("rotate");
+        let versions: Vec<String> = (0..8).map(|n| format!("version {n}")).collect();
+        std::thread::scope(|scope| {
+            for version in &versions {
+                let path = &path;
+                scope.spawn(move || rotate_backups(path, version.as_bytes()).unwrap());
+            }
+        });
+        let kept: HashSet<String> = (1..=BACKUPS)
+            .map(|n| fs::read_to_string(backup_path(&path, n)).unwrap())
+            .collect();
+        assert_eq!(kept.len(), BACKUPS);
+        assert!(kept.iter().all(|copy| versions.contains(copy)));
     }
 
     #[test]

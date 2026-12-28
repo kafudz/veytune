@@ -1,8 +1,9 @@
+use crate::lifecycle::{collect, drain, kill_group, supervised};
 use crate::model::{Chapter, Comment, DownloadEvent, Video};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use std::{
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -253,22 +254,6 @@ fn lower_priority(cmd: &mut Command) {
     let _ = cmd;
 }
 
-/// Ask the kernel to kill the child when the spawning thread dies
-/// (Linux `PR_SET_PDEATHSIG`). Covers SIGKILL of veytune, where `on_exit`
-/// never runs and yt-dlp/mpv would otherwise be orphaned. No-op elsewhere.
-fn kill_group(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    if let Ok(pid) = i32::try_from(child.id()) {
-        // SAFETY: plain syscall. The child leads its own process group and
-        // is not reaped yet, or its members still hold the group alive.
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 /// Forward the file names recorded so far; true once one is known.
 fn report_files(record: Option<&Path>, task_id: u64, events: &Sender<DownloadEvent>) -> bool {
     let Some(text) = record.and_then(|path| std::fs::read_to_string(path).ok()) else {
@@ -302,6 +287,8 @@ fn report_files(record: Option<&Path>, task_id: u64, events: &Sender<DownloadEve
     true
 }
 
+/// Ask the kernel to signal the child when the spawning thread dies (Linux
+/// `PR_SET_PDEATHSIG`): covers a killed veytune, where `on_exit` never runs.
 pub(crate) fn set_pdeathsig(cmd: &mut std::process::Command) {
     set_pdeathsig_with_signal(cmd, libc::SIGTERM);
 }
@@ -393,6 +380,8 @@ impl YtDlp {
     ) -> Result<CapturedOutput> {
         let mut command = Command::new(&self.executable);
         set_pdeathsig(&mut command);
+        // Its own group, so cancelling also reaches the JavaScript runtime.
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
         if args.iter().any(|a| a == "--flat-playlist") {
             lower_priority(&mut command);
         }
@@ -405,30 +394,20 @@ impl YtDlp {
             .spawn()
             .with_context(|| format!("could not start {}", self.executable.display()))?;
 
-        let mut out_pipe = child.stdout.take().expect("stdout was piped");
-        let out_thread = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = out_pipe.read_to_end(&mut buf);
-            buf
-        });
-        let mut err_pipe = child.stderr.take().expect("stderr was piped");
-        let err_thread = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = err_pipe.read_to_end(&mut buf);
-            buf
-        });
+        let out_pipe = drain(child.stdout.take().context("stdout was not piped")?);
+        let err_pipe = drain(child.stderr.take().context("stderr was not piped")?);
 
         let start = Instant::now();
         let (status, timed_out, cancelled) = loop {
             match child.try_wait().context("could not poll yt-dlp")? {
                 Some(status) => break (status, false, false),
-                None if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) => {
-                    let _ = child.kill();
+                None if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) => {
+                    kill_group(&mut child);
                     let status = child.wait().context("could not wait for yt-dlp")?;
                     break (status, false, true);
                 }
                 None if start.elapsed() > timeout => {
-                    let _ = child.kill();
+                    kill_group(&mut child);
                     let status = child.wait().context("could not wait for yt-dlp")?;
                     break (status, true, false);
                 }
@@ -436,16 +415,12 @@ impl YtDlp {
             }
         };
 
-        // On cancel/timeout the child was killed, but a grandchild (e.g.
-        // yt-dlp's js-runtime) may still hold the pipes open — joining the
-        // readers would block until it exits. Detach them instead; the
-        // captured output is unused on those bail paths anyway.
         let (stdout, stderr) = if cancelled || timed_out {
             (Vec::new(), Vec::new())
         } else {
             (
-                out_thread.join().unwrap_or_default(),
-                err_thread.join().unwrap_or_default(),
+                collect(&out_pipe, &child).context("yt-dlp output never closed")?,
+                collect(&err_pipe, &child).unwrap_or_default(),
             )
         };
         if cancelled {
@@ -632,7 +607,11 @@ impl YtDlp {
 
     /// What a subscription refresh reads: the newest uploads, plus streams and
     /// Shorts, which YouTube lists on separate tabs.
-    pub fn channel_uploads(&self, channel_id: &str) -> Result<(Vec<Video>, Option<String>)> {
+    pub fn channel_uploads(
+        &self,
+        channel_id: &str,
+        cancel: &AtomicBool,
+    ) -> Result<(Vec<Video>, Option<String>)> {
         if !is_valid_channel_id(channel_id) {
             bail!("Invalid channel ID");
         }
@@ -658,11 +637,19 @@ impl YtDlp {
         args.extend(["videos", "streams", "shorts"].map(|tab| format!("{base}/{tab}")));
 
         // One retry: transient failures were silently dropping channels.
-        self.list_tabs(&args).or_else(|_| self.list_tabs(&args))
+        self.list_tabs(&args, cancel)
+            .or_else(|_| self.list_tabs(&args, cancel))
     }
 
-    fn list_tabs(&self, args: &[String]) -> Result<(Vec<Video>, Option<String>)> {
-        let output = self.run_capture(args, CAPTURE_TIMEOUT)?;
+    fn list_tabs(
+        &self,
+        args: &[String],
+        cancel: &AtomicBool,
+    ) -> Result<(Vec<Video>, Option<String>)> {
+        if cancel.load(Ordering::Relaxed) {
+            bail!("yt-dlp operation cancelled");
+        }
+        let output = self.run_capture_inner(args, CAPTURE_TIMEOUT, Some(cancel))?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         let (videos, avatar, has_videos_tab) = merge_tabs(&output.stdout);
         // A channel without that tab is empty, not a failure.
@@ -883,7 +870,7 @@ impl YtDlp {
         });
 
         let format = format_selector(options.max_height);
-        let mut download_command = Command::new(&self.executable);
+        let mut download_command = supervised(self.executable.as_os_str());
         set_pdeathsig(&mut download_command);
         // Its own process group, so cancelling also reaches ffmpeg.
         #[cfg(unix)]
@@ -948,9 +935,12 @@ impl YtDlp {
             .context("yt-dlp stderr was unavailable")?;
         let err_thread = std::thread::spawn(move || {
             let mut reader = BufReader::new(&mut err_pipe);
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                let trimmed = line.trim();
+            // Bytes, not `read_line`: a title that is not UTF-8 must not
+            // stop the draining and leave yt-dlp blocked on a full pipe.
+            let mut line = Vec::new();
+            while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                let text = String::from_utf8_lossy(&line);
+                let trimmed = text.trim();
                 if trimmed.starts_with("ERROR") || trimmed.starts_with("error") {
                     let bounded: String = trimmed.chars().take(240).collect();
                     let _ = err_events.send(DownloadEvent {
@@ -1053,10 +1043,14 @@ impl YtDlp {
             std::thread::sleep(Duration::from_millis(50));
         };
         // Ends with the pipe; give it a moment rather than joining blindly.
-        for _ in 0..40 {
+        for attempt in 0..80 {
             if err_thread.is_finished() {
                 let _ = err_thread.join();
                 break;
+            }
+            // Something yt-dlp started still holds the pipe.
+            if attempt == 40 {
+                kill_group(&mut child);
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -1135,7 +1129,7 @@ impl YtDlp {
     /// Top comments for a video via yt-dlp comment extraction. This is
     /// markedly slower than metadata/search (it paginates YouTube's
     /// comment API), hence the generous timeout and caller-initiated use.
-    pub fn comments(&self, url: &str, limit: usize) -> Result<Vec<Comment>> {
+    pub fn comments(&self, url: &str, limit: usize, cancel: &AtomicBool) -> Result<Vec<Comment>> {
         validate_youtube_url(url)?;
         let limit = limit.clamp(1, 100);
         let args: Vec<String> = [
@@ -1154,7 +1148,7 @@ impl YtDlp {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let output = self.run_capture(&args, Duration::from_secs(120))?;
+        let output = self.run_capture_inner(&args, Duration::from_secs(120), Some(cancel))?;
         if !output.status_success {
             let stderr = String::from_utf8_lossy(&output.stderr);
             bail!(
@@ -1485,5 +1479,62 @@ mod executable_tests {
         std::fs::write(&own, "").unwrap();
         assert_eq!(pick(), own);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod lifecycle_tests {
+    use super::{DownloadOptions, YtDlp};
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{atomic::AtomicBool, Arc};
+    use std::time::{Duration, Instant};
+
+    fn stub(name: &str, script: &str) -> (std::path::PathBuf, YtDlp) {
+        let dir = std::env::temp_dir().join(format!("veytune-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("yt-dlp");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, YtDlp::with_executable(path))
+    }
+
+    #[test]
+    fn a_helper_holding_the_pipes_does_not_hang_a_call() {
+        let (dir, ytdlp) = stub("pipes", "sleep 30 &\necho 2026.01.01");
+        let start = Instant::now();
+        assert_eq!(ytdlp.version().unwrap(), "2026.01.01");
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Far more than a pipe holds, starting with bytes that are not UTF-8.
+    #[test]
+    fn unreadable_error_output_does_not_block_a_download() {
+        let (dir, ytdlp) = stub(
+            "stderr",
+            r"printf '\377\376\n' >&2; head -c 300000 /dev/zero >&2; exit 0",
+        );
+        let cancel = Arc::new(AtomicBool::new(false));
+        let watchdog = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(8));
+            watchdog.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let (events, _receiver) = std::sync::mpsc::channel();
+        let options = DownloadOptions {
+            max_height: 720,
+            sponsorblock: false,
+        };
+        ytdlp
+            .download(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                &dir,
+                &options,
+                1,
+                &events,
+                &cancel,
+            )
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

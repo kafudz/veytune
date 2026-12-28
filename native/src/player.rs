@@ -245,6 +245,8 @@ fn run_ipc(path: &Path, commands: Receiver<String>, events: Sender<PlayerEvent>)
         }
         let _ = writer.flush();
     }
+    // Ends the reader even if mpv is wedged and keeps its end open.
+    let _ = writer.shutdown(std::net::Shutdown::Read);
     let _ = reader.join();
 }
 

@@ -760,6 +760,7 @@ pub struct VeytuneApp {
     /// so a slow stale query cannot overwrite fresh results.
     search_receiver: Option<Receiver<SearchReply>>,
     search_cancel: Option<Arc<AtomicBool>>,
+    comments_cancel: Arc<AtomicBool>,
     search_generation: u64,
     download_sender: Sender<DownloadEvent>,
     download_receiver: Receiver<DownloadEvent>,
@@ -1204,6 +1205,7 @@ impl VeytuneApp {
             videos: Vec::new(),
             search_receiver: None,
             search_cancel: None,
+            comments_cancel: Arc::default(),
             search_generation: 0,
             download_sender,
             download_receiver,
@@ -1913,6 +1915,7 @@ impl VeytuneApp {
         self.comments.clear();
         self.comments_for = None;
         self.comments_loading = false;
+        self.cancel_comments();
         if self.settings.dearrow {
             let sender = self.dearrow_sender.clone();
             let video_id = video.id.clone();
@@ -1922,6 +1925,12 @@ impl VeytuneApp {
             });
         }
         self.play_video(&video);
+    }
+
+    /// Stop loading comments nobody is waiting for.
+    fn cancel_comments(&mut self) {
+        self.comments_cancel.store(true, Ordering::Relaxed);
+        self.comments_cancel = Arc::default();
     }
 
     /// A video finished: go on to the next one of the list, staying on
@@ -1942,6 +1951,7 @@ impl VeytuneApp {
             self.comments.clear();
             self.comments_for = None;
             self.comments_loading = false;
+            self.cancel_comments();
             self.play_video(&next);
         }
         true

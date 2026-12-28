@@ -636,9 +636,13 @@ impl eframe::App for VeytuneApp {
                 task.cancel.store(true, Ordering::Relaxed);
             }
         }
-        if let Some(cancel) = &self.feed_cancel {
+        for cancel in [&self.feed_cancel, &self.search_cancel]
+            .into_iter()
+            .flatten()
+        {
             cancel.store(true, Ordering::Relaxed);
         }
+        self.cancel_comments();
         self.stop_player();
         self.workers.shutdown(std::time::Duration::from_secs(5));
         self.flush_library();
@@ -652,6 +656,9 @@ impl eframe::App for VeytuneApp {
         // spacing and widgets) so 1.0 renders at roughly 16.5px body.
         const BASE_UI_SCALE: f32 = 1.50;
         ctx.set_zoom_factor(self.settings.ui_scale.clamp(0.7, 1.6) * BASE_UI_SCALE);
+        if crate::lifecycle::shutdown_requested() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.receive_background_events(ctx);
         self.sync_other_windows(ctx);
         let warnings = crate::persist::take_warnings();

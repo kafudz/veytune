@@ -33,7 +33,7 @@ pub fn refresh(
                 let result = match invidious {
                     Some(instance) => crate::invidious::channel_videos(instance, channel_id, 15)
                         .map(|videos| (videos, None)),
-                    None => ytdlp.channel_uploads(channel_id),
+                    None => ytdlp.channel_uploads(channel_id, cancel),
                 }
                 .map_err(|e| e.to_string());
                 let _ = sender.send((generation, channel_id.clone(), result));
