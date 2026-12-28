@@ -20,6 +20,7 @@ depends=('curl' 'ffmpeg' 'libglvnd' 'libx11' 'libxcb' 'libxcursor' 'libxi'
 makedepends=('cargo')
 optdepends=('noto-fonts: default UI font'
             'noto-fonts-cjk: CJK fallback font (second loaded)'
+            'noto-fonts-emoji: color emoji'
             'ttf-dejavu: fallback font for sidebar icon glyphs')
 provides=('veytune')
 conflicts=('veytune' 'veytune-git')

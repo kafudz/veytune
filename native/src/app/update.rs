@@ -918,6 +918,7 @@ impl eframe::App for VeytuneApp {
         if self.current_tab != Tab::Watch {
             self.draw_playlist_picker(ctx);
         }
+        self.draw_file_chooser(ctx);
         if let Some((msg, at)) = &self.toast {
             if at.elapsed() < std::time::Duration::from_secs(3) {
                 let msg = msg.clone();

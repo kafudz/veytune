@@ -1,4 +1,4 @@
-//! The pop-up file picker used to export and import subscriptions.
+//! The pop-up picker for export, import, backup and the download folder.
 
 use super::*;
 
@@ -7,6 +7,8 @@ pub(super) enum FileChooserMode {
     Import,
     Backup,
     Restore,
+    /// Choose where downloads go.
+    Folder,
 }
 
 impl FileChooserMode {
@@ -32,6 +34,8 @@ pub(super) struct FileChooser {
     selected: Option<PathBuf>,
     filter: String,
     show_hidden: bool,
+    /// Why the last "New folder" did not work.
+    error: Option<String>,
 }
 
 impl FileChooser {
@@ -44,6 +48,7 @@ impl FileChooser {
             selected: None,
             filter: String::new(),
             show_hidden: false,
+            error: None,
         };
         chooser.go(dir);
         chooser
@@ -52,6 +57,7 @@ impl FileChooser {
     /// Open a folder. It is read once here, not on every frame.
     fn go(&mut self, dir: PathBuf) {
         let importing = self.mode.reads();
+        let folders_only = matches!(self.mode, FileChooserMode::Folder);
         self.entries = std::fs::read_dir(&dir)
             .into_iter()
             .flatten()
@@ -60,7 +66,7 @@ impl FileChooser {
                 let path = entry.path();
                 // Follows links, so a linked folder can still be opened.
                 let meta = std::fs::metadata(&path).ok()?;
-                if !meta.is_dir() && importing && !importable(&path) {
+                if !meta.is_dir() && (folders_only || importing && !importable(&path)) {
                     return None;
                 }
                 Some(Entry {
@@ -82,6 +88,7 @@ impl FileChooser {
         self.dir = dir;
         self.selected = None;
         self.filter.clear();
+        self.error = None;
     }
 
     /// The file the confirm button would act on.
@@ -92,8 +99,20 @@ impl FileChooser {
                 (!name.is_empty()).then(|| self.dir.join(name))
             }
             FileChooserMode::Import | FileChooserMode::Restore => self.selected.clone(),
+            // The folder being looked at.
+            FileChooserMode::Folder => Some(self.dir.clone()),
         }
     }
+}
+
+/// Make one new folder directly inside `parent`.
+fn create_folder(parent: &std::path::Path, name: &str) -> Result<PathBuf, String> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+        return Err("A folder name cannot contain “/”".to_owned());
+    }
+    let path = parent.join(name);
+    std::fs::create_dir(&path).map_err(|error| format!("Could not create it: {error}"))?;
+    Ok(path)
 }
 
 fn importable(path: &std::path::Path) -> bool {
@@ -235,6 +254,36 @@ impl VeytuneApp {
         ));
     }
 
+    pub(super) fn open_folder_chooser(&mut self) {
+        let current = PathBuf::from(self.settings.download_directory.trim());
+        // Start at the nearest folder that exists.
+        let start = current
+            .ancestors()
+            .find(|dir| dir.is_absolute() && dir.is_dir())
+            .map(std::path::Path::to_path_buf)
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        self.file_chooser = Some(FileChooser::new(
+            FileChooserMode::Folder,
+            start,
+            String::new(),
+        ));
+    }
+
+    fn set_download_directory(&mut self, directory: PathBuf) {
+        self.settings.download_directory = directory.to_string_lossy().into_owned();
+        self.download_directory_edit
+            .clone_from(&self.settings.download_directory);
+        match storage::save_settings(&self.settings) {
+            Ok(()) => {
+                self.notify(format!("Downloads go to {}", directory.display()));
+                self.error_message = None;
+            }
+            Err(error) => self.error_message = Some(error.to_string()),
+        }
+        self.refresh_library_files();
+    }
+
     pub(super) fn draw_file_chooser(&mut self, ctx: &egui::Context) {
         let Some(mut state) = self.file_chooser.take() else {
             return;
@@ -242,7 +291,12 @@ impl VeytuneApp {
         let colors = theme::p();
         let screen = ctx.content_rect();
         let width = (screen.width() - 64.0).clamp(320.0, 620.0);
-        let list_height = (screen.height() - 270.0).clamp(90.0, 300.0);
+        // The folder picker has a "New folder" row under the list.
+        let other_rows = match state.mode {
+            FileChooserMode::Folder => 350.0,
+            _ => 270.0,
+        };
+        let list_height = (screen.height() - other_rows).clamp(90.0, 300.0);
         let (title, hint) = match state.mode {
             FileChooserMode::Export(_) => {
                 ("Export subscriptions", "Choose a folder and a file name.")
@@ -252,12 +306,17 @@ impl VeytuneApp {
                 "OPML, XML, JSON, CSV and Veytune DB files are listed.",
             ),
             FileChooserMode::Backup => ("Back up everything", "Choose a folder and a file name."),
+            FileChooserMode::Folder => (
+                "Download folder",
+                "Open the folder that downloads should be saved in.",
+            ),
             FileChooserMode::Restore => (
                 "Restore a backup",
                 "Adds what is missing; nothing you have is removed.",
             ),
         };
         let export_dir = self.export_dir();
+        let mut create = false;
         let mut confirmed = None;
         let mut cancel = false;
         let mut go = None;
@@ -359,8 +418,15 @@ impl VeytuneApp {
                                         }
                                         if shown == 0 {
                                             ui.label(
-                                                RichText::new("Nothing to show here.")
-                                                    .color(colors.text_muted),
+                                                RichText::new(
+                                                    if matches!(state.mode, FileChooserMode::Folder)
+                                                    {
+                                                        "No folders inside this one."
+                                                    } else {
+                                                        "Nothing to show here."
+                                                    },
+                                                )
+                                                .color(colors.text_muted),
                                             );
                                         }
                                     });
@@ -370,7 +436,9 @@ impl VeytuneApp {
                 ui.add_space(8.0);
 
                 let target = state.target();
-                let replaces = !state.mode.reads() && target.as_ref().is_some_and(|p| p.is_file());
+                let folder = matches!(state.mode, FileChooserMode::Folder);
+                let replaces =
+                    !state.mode.reads() && !folder && target.as_ref().is_some_and(|p| p.is_file());
                 match state.mode {
                     FileChooserMode::Export(_) | FileChooserMode::Backup => {
                         ui.horizontal(|ui| {
@@ -383,6 +451,29 @@ impl VeytuneApp {
                         if replaces {
                             ui.colored_label(colors.error, "A file with this name exists.");
                         }
+                    }
+                    FileChooserMode::Folder => {
+                        ui.horizontal(|ui| {
+                            ui.label("New folder");
+                            let field = ui.add(
+                                egui::TextEdit::singleline(&mut state.name_edit)
+                                    .hint_text("Name")
+                                    .desired_width(220.0),
+                            );
+                            let named = !state.name_edit.trim().is_empty();
+                            let enter =
+                                field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            create |= ui.add_enabled(named, egui::Button::new("Create")).clicked()
+                                || named && enter;
+                        });
+                        if let Some(error) = &state.error {
+                            ui.colored_label(colors.error, error);
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!("📂 {}", state.dir.display()))
+                                .color(colors.text_dim),
+                        );
                     }
                     FileChooserMode::Import | FileChooserMode::Restore => {
                         let name = state
@@ -404,6 +495,7 @@ impl VeytuneApp {
                         FileChooserMode::Import => "Import",
                         FileChooserMode::Backup => "Back up",
                         FileChooserMode::Restore => "Restore",
+                        FileChooserMode::Folder => "Use this folder",
                     };
                     let primary = egui::Button::new(RichText::new(label).strong())
                         .fill(colors.accent)
@@ -428,12 +520,42 @@ impl VeytuneApp {
                 }
                 FileChooserMode::Backup => self.export_backup_to(path),
                 FileChooserMode::Restore => self.restore_backup_from(path, ctx),
+                FileChooserMode::Folder => self.set_download_directory(path),
             }
             return;
+        }
+        if create {
+            match create_folder(&state.dir, state.name_edit.trim()) {
+                Ok(path) => {
+                    state.name_edit.clear();
+                    go = Some(path);
+                }
+                Err(error) => state.error = Some(error),
+            }
         }
         if let Some(dir) = go {
             state.go(dir);
         }
         self.file_chooser = Some(state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::create_folder;
+
+    #[test]
+    fn a_new_folder_stays_inside_the_open_one() {
+        let dir = std::env::temp_dir().join(format!("veytune-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            create_folder(&dir, "video 🎬").unwrap(),
+            dir.join("video 🎬")
+        );
+        for name in ["", "..", "a/b", "/etc"] {
+            assert!(create_folder(&dir, name).is_err(), "{name}");
+        }
+        assert!(create_folder(&dir, "video 🎬").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -402,11 +402,16 @@ impl VeytuneApp {
 
     pub(super) fn draw_downloads(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Downloads").size(15.0).strong());
-        ui.label(
-            RichText::new(self.settings.download_directory.clone())
-                .size(9.0)
-                .color(theme::p().text_dim),
-        );
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("📁 {}", self.settings.download_directory))
+                    .size(9.0)
+                    .color(theme::p().text_dim),
+            );
+            if ui.small_button("Change…").clicked() {
+                self.open_folder_chooser();
+            }
+        });
         ui.add_space(14.0);
         let mut cancel_id: Option<u64> = None;
         let mut delete_id: Option<u64> = None;

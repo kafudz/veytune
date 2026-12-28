@@ -464,7 +464,18 @@ impl VeytuneApp {
         ui.add_space(12.0);
 
         settings_section(ui, "Download directory", |ui| {
-            ui.text_edit_singleline(&mut self.download_directory_edit);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("📁").size(20.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.download_directory_edit)
+                        .desired_width((ui.available_width() - 130.0).max(160.0)),
+                );
+                let choose = egui::Button::new(RichText::new("Choose folder…").strong())
+                    .fill(theme::p().accent);
+                if ui.add(choose).clicked() {
+                    self.open_folder_chooser();
+                }
+            });
             ui.label(
                 RichText::new(
                     "Use an absolute path. yt-dlp writes files directly to this directory.",
@@ -699,8 +710,6 @@ impl VeytuneApp {
             ui.label("Created by Dadang Mahfud (kafudz)");
             ui.label("https://github.com/kafudz/veytune");
         });
-
-        self.draw_file_chooser(ui.ctx());
     }
 
     fn draw_appearance(&mut self, ui: &mut egui::Ui) {

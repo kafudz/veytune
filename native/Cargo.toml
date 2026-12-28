@@ -16,6 +16,8 @@ anyhow = "1.0"
 dirs = "6.0"
 eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "default_fonts", "glow", "links", "wayland", "x11"] }
 # eframe does not forward this; without it the icon glyphs are missing.
+# Color emoji from the system font.
+epaint = { version = "0.38.1", default-features = false, features = ["color_fonts"] }
 egui = { version = "0.38.1", default-features = false, features = ["monochrome_emoji_fonts"] }
 # Thumbnail decoding only (no encoders/write paths needed).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }

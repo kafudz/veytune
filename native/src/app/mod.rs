@@ -1048,6 +1048,16 @@ fn normalize_address_input(raw: &str) -> Option<String> {
     }
 }
 
+/// Where distributions install the color emoji font.
+const COLOR_EMOJI: &[&str] = &[
+    "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+    "/usr/share/fonts/noto-emoji/NotoColorEmoji.ttf",
+    "/usr/share/fonts/google-noto-color-emoji-fonts/NotoColorEmoji.ttf",
+    "/usr/share/fonts/google-noto-emoji/NotoColorEmoji.ttf",
+    "/usr/share/fonts/TTF/NotoColorEmoji.ttf",
+];
+
 impl VeytuneApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         // Compact theme: dense spacing, small radii, thin scrollbars.
@@ -1148,6 +1158,18 @@ impl VeytuneApp {
             }
             if dejavu_bold {
                 family.push("dejavu-bold".into());
+            }
+            // Color emoji, ahead of egui's black-and-white ones but behind
+            // the text fonts, whose digits and symbols must win.
+            if load_into(&mut fonts, "emoji", COLOR_EMOJI) {
+                for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                    let names = fonts.families.entry(family).or_default();
+                    let at = names
+                        .iter()
+                        .position(|name| name == "NotoEmoji-Regular")
+                        .unwrap_or(names.len());
+                    names.insert(at, "emoji".into());
+                }
             }
             // Last, so it only supplies what the others lack.
             for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
