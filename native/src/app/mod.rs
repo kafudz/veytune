@@ -359,6 +359,19 @@ struct PlayerSession {
     /// Seek target applied once the (re)loaded file reports a duration.
     seek_on_load: f64,
     last_saved_progress: f64,
+    /// Kept so that a restart does not depend on what page is open.
+    video: Video,
+    /// `loadfile` calls made, and the one mpv is now playing. While they
+    /// differ, what mpv reports belongs to the previous video.
+    loads: u64,
+    started: u64,
+    loaded: bool,
+    buffering: bool,
+    live: bool,
+    /// mpv's `hwdec-current`: empty while decoding in software.
+    hwdec: String,
+    /// Caption language to restore after a restart (`None`: captions off).
+    restore_captions: Option<Option<String>>,
     /// (start seconds, title), as mpv reports them for the loaded file.
     chapters: Vec<(f64, String)>,
     /// Control socket, removed when the session ends.
@@ -778,6 +791,7 @@ pub struct VeytuneApp {
     error_message: Option<String>,
     /// Failed video and position, offered as Retry in the error bar.
     retry: Option<(Video, f64)>,
+    recovery: crate::playstate::Recovery,
     /// Subscriptions + history (native `library.json`, legacy-imported or
     /// recorded locally when a video is played).
     library: LibraryState,
@@ -1220,6 +1234,7 @@ impl VeytuneApp {
             status_message: "Ready".to_owned(),
             error_message: None,
             retry: None,
+            recovery: Default::default(),
             library_files: Vec::new(),
             library,
             library_writer: None,
@@ -1528,13 +1543,14 @@ impl VeytuneApp {
                 importer::export_profiles_db(&self.library.profiles, &self.library.subscriptions)
             }
         };
-        if let Some(parent) = path.parent() {
-            if let Err(error) = std::fs::create_dir_all(parent) {
-                self.error_message = Some(format!("Could not create export directory: {error}"));
-                return;
-            }
-        }
-        match crate::persist::write_atomic(&path, contents.as_bytes()) {
+        let path_name = path.to_string_lossy().into_owned();
+        let expected = importer::parse_subscription_file(&contents, &path_name).map(|c| c.len());
+        match write_verified(&path, &contents).and_then(|written| {
+            let read = importer::parse_subscription_file(&written, &path_name).map(|c| c.len());
+            (read == expected)
+                .then_some(())
+                .ok_or_else(|| "the file does not read back correctly".to_owned())
+        }) {
             Ok(()) => {
                 let msg = format!(
                     "Exported {} subscriptions to {}",
@@ -1548,6 +1564,61 @@ impl VeytuneApp {
                 self.error_message = Some(format!("Could not export subscriptions: {error}"))
             }
         }
+    }
+
+    /// Write everything to one file.
+    fn export_backup_to(&mut self, path: PathBuf) {
+        let result = crate::backup::export(&self.library, &self.settings)
+            .and_then(|text| write_verified(&path, &text))
+            .and_then(|written| crate::backup::parse(&written));
+        match result {
+            Ok(backup) => {
+                self.notify(format!(
+                    "Backed up {} subscriptions, {} history entries and {} playlists to {}",
+                    backup.library.subscriptions.len(),
+                    backup.library.history.len(),
+                    backup.library.playlists.len(),
+                    path.display()
+                ));
+                self.error_message = None;
+            }
+            Err(error) => self.error_message = Some(format!("Could not back up: {error}")),
+        }
+    }
+
+    fn restore_backup_from(&mut self, path: PathBuf, ctx: &egui::Context) {
+        let read = std::fs::metadata(&path)
+            .and_then(|meta| {
+                if meta.is_file() && meta.len() <= crate::backup::MAX_BYTES {
+                    std::fs::read_to_string(&path)
+                } else {
+                    Err(std::io::Error::other("not a file of at most 64 MB"))
+                }
+            })
+            .map_err(|error| error.to_string())
+            .and_then(|text| crate::backup::parse(&text));
+        let backup = match read {
+            Ok(backup) => backup,
+            Err(error) => {
+                self.error_message = Some(format!("Could not restore {}: {error}", path.display()));
+                return;
+            }
+        };
+        crate::backup::restore_library(&mut self.library, backup.library);
+        self.save_library_best_effort();
+        self.error_message = None;
+        if let Some(settings) = backup.settings {
+            crate::backup::restore_settings(&mut self.settings, settings);
+            theme::apply(ctx, &self.settings.theme, &self.settings.custom_colors);
+            if let Err(error) = storage::save_settings(&self.settings) {
+                self.error_message = Some(error.to_string());
+            }
+        }
+        let skipped = match backup.skipped {
+            0 => String::new(),
+            count => format!("; {count} invalid records skipped"),
+        };
+        self.notify(format!("Restored from {}{skipped}", path.display()));
     }
 
     /// Import subscriptions from a file (OPML/XML, YouTube/NewPipe
@@ -1905,6 +1976,7 @@ impl VeytuneApp {
     }
 
     fn open_watch(&mut self, video: Video, queue: Vec<Video>) {
+        self.recovery.reset();
         if self.current_tab != Tab::Watch {
             self.watch_origin_tab = self.current_tab;
         }
@@ -2155,4 +2227,20 @@ mod decode_tests {
         assert_eq!(wide.width(), MAX_TEXTURE_SIDE as usize);
         assert!(decode_thumbnail(&png(9000, 1)).is_none());
     }
+}
+
+/// Write an export, never over Veytune's own files, and read it back.
+fn write_verified(path: &std::path::Path, contents: &str) -> Result<String, String> {
+    if storage::is_own_file(path) {
+        return Err("that is one of Veytune's own data files".to_owned());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    crate::persist::write_atomic(path, contents.as_bytes()).map_err(|e| format!("{e:#}"))?;
+    let written = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    if written != contents {
+        return Err("the file does not read back correctly".to_owned());
+    }
+    Ok(written)
 }

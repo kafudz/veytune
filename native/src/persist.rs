@@ -17,6 +17,11 @@ use std::{
 const BACKUPS: usize = 3;
 
 pub trait Stored: Serialize + DeserializeOwned + Default {
+    /// Format of the file, kept in its `schema_version` field.
+    const VERSION: u32 = 1;
+    /// Change an older file's JSON into the current shape. Fields that were
+    /// only added need nothing: they load with their defaults.
+    fn migrate(_value: &mut Value, _from: u32) {}
     /// Restore ordering and size limits after a merge.
     fn normalize(&mut self) {}
 }
@@ -60,7 +65,9 @@ pub fn refresh<T: Stored>(path: &Path, current: &T) -> Option<T> {
     let base = bases.as_mut()?.get_mut(path)?.as_mut()?;
     // Taken before reading: a write in between is seen next time.
     let seen = stamp(path);
-    let disk: T = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let Decoded::Ok(disk) = decode::<T>(&fs::read(path).ok()?) else {
+        return None;
+    };
     mark_seen(path, seen);
     let disk = serde_json::to_value(disk).ok()?;
     if disk == *base {
@@ -93,58 +100,254 @@ pub fn take_warnings() -> Vec<String> {
     std::mem::take(&mut *lock(&WARNINGS))
 }
 
+/// A problem that cost, or could have cost, data: shown to the user and
+/// also appended to `recovery.log` beside the file.
+fn report(destination: &Path, message: String) {
+    let log = destination.with_file_name("recovery.log");
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let mut options = fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    if let Ok(mut file) = options.open(log) {
+        let _ = writeln!(file, "{seconds} {message}");
+    }
+    warn(message);
+}
+
+/// What the bytes of a stored file turned out to be.
+pub enum Decoded<T> {
+    Ok(T),
+    /// Written by a newer Veytune. What could be read, never to be saved.
+    Newer(T, u32),
+    /// Readable apart from this many values, which were left out.
+    Salvaged(T, usize),
+    /// Not a JSON object at all; why.
+    Broken(String),
+}
+
+pub fn decode<T: Stored>(bytes: &[u8]) -> Decoded<T> {
+    let mut value: Value = match serde_json::from_slice(bytes) {
+        Ok(value @ Value::Object(_)) => value,
+        Ok(_) => return Decoded::Broken("not a JSON object".to_owned()),
+        Err(error) => return Decoded::Broken(error.to_string()),
+    };
+    let version = value
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX));
+    if version < T::VERSION {
+        T::migrate(&mut value, version);
+        value["schema_version"] = T::VERSION.into();
+    }
+    let (parsed, dropped) = match serde_json::from_value::<T>(value.clone()) {
+        Ok(parsed) => (parsed, 0),
+        Err(_) => salvage(value),
+    };
+    if version > T::VERSION {
+        Decoded::Newer(parsed, version)
+    } else if dropped > 0 {
+        Decoded::Salvaged(parsed, dropped)
+    } else {
+        Decoded::Ok(parsed)
+    }
+}
+
+/// Keep every field, list item and map entry that can be read by itself.
+fn salvage<T: Stored>(value: Value) -> (T, usize) {
+    let readable = |name: &str, part: Value| {
+        let mut object = Map::new();
+        object.insert(name.to_owned(), part);
+        serde_json::from_value::<T>(Value::Object(object)).is_ok()
+    };
+    let mut dropped = 0;
+    let mut kept = Map::new();
+    let Value::Object(fields) = value else {
+        return (T::default(), 1);
+    };
+    for (name, field) in fields {
+        if readable(&name, field.clone()) {
+            kept.insert(name, field);
+            continue;
+        }
+        let before = dropped;
+        let repaired = match field {
+            Value::Array(items) => {
+                let total = items.len();
+                let good: Vec<Value> = items
+                    .into_iter()
+                    .filter(|item| readable(&name, Value::Array(vec![item.clone()])))
+                    .collect();
+                dropped += total - good.len();
+                Some(Value::Array(good))
+            }
+            Value::Object(entries) => {
+                let mut good = Map::new();
+                for (key, entry) in entries {
+                    let items = match entry {
+                        Value::Array(items) => items,
+                        _ => {
+                            dropped += 1;
+                            continue;
+                        }
+                    };
+                    let total = items.len();
+                    let items: Vec<Value> = items
+                        .into_iter()
+                        .filter(|item| {
+                            let mut one = Map::new();
+                            one.insert(key.clone(), Value::Array(vec![item.clone()]));
+                            readable(&name, Value::Object(one))
+                        })
+                        .collect();
+                    dropped += total - items.len();
+                    good.insert(key, Value::Array(items));
+                }
+                Some(Value::Object(good))
+            }
+            _ => None,
+        };
+        match repaired.filter(|part| readable(&name, part.clone())) {
+            Some(part) => {
+                kept.insert(name, part);
+            }
+            None => dropped = dropped.max(before + 1),
+        }
+    }
+    match serde_json::from_value(Value::Object(kept)) {
+        Ok(parsed) => (parsed, dropped),
+        Err(_) => (T::default(), dropped + 1),
+    }
+}
+
 /// Read `source` (which may be a legacy location) for a file that is saved
 /// to `destination`.
 pub fn load<T: Stored>(source: &Path, destination: &Path) -> T {
-    let loaded = read_or_recover::<T>(source, destination);
-    let base = loaded
-        .as_ref()
-        .and_then(|value| serde_json::to_value(value).ok());
+    let (value, writable) = read_or_recover::<T>(source, destination);
+    let base = writable
+        .then(|| serde_json::to_value(&value).ok())
+        .flatten();
     lock(&BASES)
         .get_or_insert_with(HashMap::new)
         .insert(destination.to_path_buf(), base);
-    loaded.unwrap_or_default()
+    value
 }
 
-/// `None` when the file exists but cannot be read.
-fn read_or_recover<T: Stored>(source: &Path, destination: &Path) -> Option<T> {
+/// The newest backup that can be read in full.
+fn newest_backup<T: Stored>(destination: &Path) -> Option<(usize, T)> {
+    (1..=BACKUPS).find_map(
+        |n| match decode::<T>(&fs::read(backup_path(destination, n)).ok()?) {
+            Decoded::Ok(value) => Some((n, value)),
+            _ => None,
+        },
+    )
+}
+
+/// Put a recovered state on disk at once, so that it is not recovered (and
+/// reported) again at every start.
+fn write_back<T: Stored>(destination: &Path, value: &T) {
+    let written = serde_json::to_vec_pretty(value)
+        .map_err(anyhow::Error::from)
+        .and_then(|bytes| {
+            let _guard = lock_file(destination)?;
+            write_atomic(destination, &bytes)
+        });
+    if let Err(error) = written {
+        warn(format!(
+            "Could not write {}: {error:#}",
+            destination.display()
+        ));
+    }
+}
+
+/// The stored state, and whether it may be saved over.
+fn read_or_recover<T: Stored>(source: &Path, destination: &Path) -> (T, bool) {
+    let name = source.display();
     let contents = match fs::read(source) {
         Ok(contents) => contents,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Some(T::default()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            let Some((n, value)) = newest_backup::<T>(destination) else {
+                return (T::default(), true);
+            };
+            report(
+                destination,
+                format!("{name} was missing. Restored backup {n}."),
+            );
+            write_back(destination, &value);
+            return (value, true);
+        }
         Err(error) => {
-            warn(format!(
-                "Could not read {} ({error}). Nothing will be saved over it.",
-                source.display()
-            ));
-            return None;
+            report(
+                destination,
+                format!("Could not read {name} ({error}). Nothing will be saved over it."),
+            );
+            return (T::default(), false);
         }
     };
-    match serde_json::from_slice::<T>(&contents) {
-        Ok(value) => {
+    match decode::<T>(&contents) {
+        Decoded::Ok(value) => {
+            keep_before_migration::<T>(destination, &contents);
             if let Err(error) = rotate_backups(destination, &contents) {
-                eprintln!("veytune: could not back up {}: {error}", source.display());
+                eprintln!("veytune: could not back up {name}: {error}");
             }
-            Some(value)
+            (value, true)
         }
-        Err(error) => {
+        Decoded::Newer(value, version) => {
+            report(
+                destination,
+                format!(
+                    "{name} was written by a newer Veytune (format {version}). \
+                     It is left as it is and changes will not be saved."
+                ),
+            );
+            (value, false)
+        }
+        Decoded::Salvaged(value, dropped) => {
             let kept = keep_corrupt(source);
-            for n in 1..=BACKUPS {
-                let restored = fs::read(backup_path(destination, n))
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<T>(&bytes).ok());
-                if let Some(value) = restored {
-                    warn(format!(
-                        "{} was damaged ({error}). Restored backup {n}; {kept}.",
-                        source.display()
-                    ));
-                    return Some(value);
+            report(
+                destination,
+                format!("{name}: {dropped} unreadable values were left out; {kept}."),
+            );
+            write_back(destination, &value);
+            (value, true)
+        }
+        Decoded::Broken(error) => {
+            let kept = keep_corrupt(source);
+            match newest_backup::<T>(destination) {
+                Some((n, value)) => {
+                    report(
+                        destination,
+                        format!("{name} was damaged ({error}). Restored backup {n}; {kept}."),
+                    );
+                    write_back(destination, &value);
+                    (value, true)
+                }
+                None => {
+                    report(
+                        destination,
+                        format!(
+                            "{name} was damaged ({error}) and has no backup. Starting empty; {kept}."
+                        ),
+                    );
+                    (T::default(), true)
                 }
             }
-            warn(format!(
-                "{} was damaged ({error}) and has no backup. Starting empty; {kept}.",
-                source.display()
-            ));
-            Some(T::default())
+        }
+    }
+}
+
+/// Keep the file as an older format left it, for going back.
+fn keep_before_migration<T: Stored>(destination: &Path, contents: &[u8]) {
+    let old = serde_json::from_slice::<Value>(contents)
+        .ok()
+        .and_then(|value| value.get("schema_version")?.as_u64())
+        .is_some_and(|version| version > 0 && version < u64::from(T::VERSION));
+    let copy = destination.with_extension(format!("before-v{}.json", T::VERSION));
+    if old && !copy.exists() {
+        if let Err(error) = write_atomic(&copy, contents) {
+            warn(format!("Could not keep {}: {error:#}", copy.display()));
         }
     }
 }
@@ -220,14 +423,38 @@ fn save_merged<T: Stored>(path: &Path, base: Option<&Value>, value: &T) -> Resul
 
     let ours = serde_json::to_value(value).context("could not serialize")?;
     let disk = match fs::read(path) {
-        Ok(bytes) => match serde_json::from_slice::<T>(&bytes) {
-            Ok(disk) => Some(serde_json::to_value(disk).context("could not serialize")?),
-            Err(error) => {
-                let kept = keep_corrupt(path);
-                warn(format!("{} was damaged ({error}); {kept}.", path.display()));
-                None
+        Ok(bytes) => {
+            let disk = match decode::<T>(&bytes) {
+                Decoded::Ok(disk) => Some(disk),
+                Decoded::Newer(..) => anyhow::bail!(
+                    "{} was written by a newer Veytune, so it is kept as is",
+                    path.display()
+                ),
+                Decoded::Salvaged(disk, dropped) => {
+                    let kept = keep_corrupt(path);
+                    report(
+                        path,
+                        format!(
+                            "{}: {dropped} unreadable values were left out; {kept}.",
+                            path.display()
+                        ),
+                    );
+                    Some(disk)
+                }
+                Decoded::Broken(error) => {
+                    let kept = keep_corrupt(path);
+                    report(
+                        path,
+                        format!("{} was damaged ({error}); {kept}.", path.display()),
+                    );
+                    None
+                }
+            };
+            match disk {
+                Some(disk) => Some(serde_json::to_value(disk).context("could not serialize")?),
+                None => None,
             }
-        },
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error) => return Err(error).context("could not read the file before saving"),
     };
@@ -522,9 +749,9 @@ mod tests {
         let mut library = LibraryState::default();
         library.subscribe(channel("UCkeep"));
         save_merged(&path, None, &library).unwrap();
-        let _: Option<LibraryState> = read_or_recover(&path, &path);
+        let _: LibraryState = read_or_recover(&path, &path).0;
         fs::write(&path, b"{ broken").unwrap();
-        let restored: LibraryState = read_or_recover(&path, &path).unwrap();
+        let restored: LibraryState = read_or_recover(&path, &path).0;
         assert_eq!(restored.subscriptions[0].id, "UCkeep");
         assert!(path.with_extension("json.corrupt").exists());
     }
@@ -546,5 +773,121 @@ mod tests {
         write_atomic(&path, b"{}").unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[derive(Default, serde::Serialize, serde::Deserialize)]
+    #[serde(default)]
+    struct Versioned {
+        schema_version: u32,
+        names: Vec<String>,
+        groups: std::collections::BTreeMap<String, Vec<u32>>,
+    }
+
+    impl Stored for Versioned {
+        const VERSION: u32 = 2;
+    }
+
+    fn data_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("veytune-data-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn one_bad_record_does_not_cost_the_rest() {
+        let dir = data_dir("salvage");
+        let path = dir.join("data.json");
+        let text = br#"{"schema_version":2,"names":["a",5,"b"],"groups":{"x":[1,"no"],"y":[2]}}"#;
+        fs::write(&path, text).unwrap();
+
+        let loaded: Versioned = load(&path, &path);
+
+        assert_eq!(loaded.names, ["a", "b"]);
+        assert_eq!(loaded.groups["x"], [1]);
+        assert_eq!(loaded.groups["y"], [2]);
+        assert_eq!(fs::read(dir.join("data.json.corrupt")).unwrap(), text);
+        assert!(fs::read_to_string(dir.join("recovery.log"))
+            .unwrap()
+            .contains("2 unreadable"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_newer_file_is_read_but_never_saved_over() {
+        let dir = data_dir("newer");
+        let path = dir.join("data.json");
+        let text = br#"{"schema_version":3,"names":["a"],"added":true}"#;
+        fs::write(&path, text).unwrap();
+
+        let loaded: Versioned = load(&path, &path);
+
+        assert_eq!(loaded.names, ["a"]);
+        assert!(save(&path, &loaded).is_err());
+        assert_eq!(fs::read(&path).unwrap(), text);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_older_file_is_copied_before_being_upgraded() {
+        let dir = data_dir("migrate");
+        let path = dir.join("data.json");
+        let text = br#"{"schema_version":1,"names":["a"]}"#;
+        fs::write(&path, text).unwrap();
+
+        let loaded: Versioned = load(&path, &path);
+
+        assert_eq!(loaded.schema_version, 2);
+        assert_eq!(fs::read(dir.join("data.before-v2.json")).unwrap(), text);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_or_truncated_file_comes_back_from_a_backup() {
+        for damage in [None, Some(&br#"{"schema_version":2,"na"#[..])] {
+            let dir = data_dir("backup");
+            let path = dir.join("data.json");
+            fs::write(&path, br#"{"schema_version":2,"names":["a"]}"#).unwrap();
+            let _: Versioned = load(&path, &path);
+            match damage {
+                Some(bytes) => fs::write(&path, bytes).unwrap(),
+                None => fs::remove_file(&path).unwrap(),
+            }
+
+            let loaded: Versioned = load(&path, &path);
+
+            assert_eq!(loaded.names, ["a"]);
+            // Written back, so the next start finds a good file.
+            assert!(matches!(
+                decode::<Versioned>(&fs::read(&path).unwrap()),
+                Decoded::Ok(_)
+            ));
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn many_writers_at_once_lose_nothing() {
+        let dir = data_dir("concurrent");
+        let path = dir.join("data.json");
+        std::thread::scope(|scope| {
+            for window in 0..8 {
+                let path = &path;
+                scope.spawn(move || {
+                    let mine = Versioned {
+                        schema_version: 2,
+                        names: Vec::new(),
+                        groups: [(format!("w{window}"), vec![window])].into(),
+                    };
+                    let base = serde_json::to_value(Versioned::default()).unwrap();
+                    save_merged(path, Some(&base), &mine).unwrap();
+                });
+            }
+        });
+        let Decoded::Ok(all) = decode::<Versioned>(&fs::read(&path).unwrap()) else {
+            panic!("unreadable");
+        };
+        assert_eq!(all.groups.len(), 8);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -129,6 +129,8 @@ Veytune uses `~/.local/bin/yt-dlp` if present, then the copy its package install
 
 Veytune stores its settings and library at `<config>/veytune/settings.json` and `library.json` (schema v2, written atomically with fsync, readable only by you, with three backups). For seamless upgrades, if those files don't exist there yet, the pre-rename `<config>/rustube/` copies (≤0.2.x under its old name) and `<config>/freetube-native/` copies (≤0.1.0) are read as fallbacks; writes always go to the new location.
 
+**Settings → Backup** saves the library and preferences (without the proxy address) to one file; restoring adds what is missing and removes nothing. If a stored file is damaged, Veytune keeps a `.corrupt` copy, recovers what it can and notes it in `recovery.log`. A file written by a newer Veytune is never overwritten.
+
 On first use, go to **Settings → Import legacy subscriptions & history**. The importer reads — and only reads — the six legacy FreeTube NeDB stores (`profiles.db`, `history.db`, `playlists.db`, `search-history.db`, `subscription-cache.db`, `settings.db`) from Electron's user-data directory, e.g. `~/.config/FreeTube/` on Linux. `VEYTUNE_LEGACY_USER_DATA` (or the old `RUSTUBE_LEGACY_USER_DATA`/`FREETUBE_LEGACY_USER_DATA`) overrides the location for portable builds. The legacy files are never modified, compacted, or deleted, so a legacy install keeps working unchanged. From `settings.db` only the portable subset is imported (`defaultQuality` → maximum height, `defaultProfile` → active profile).
 
 ## Development

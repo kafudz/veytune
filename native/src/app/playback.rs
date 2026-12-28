@@ -2,6 +2,7 @@
 //! quality application, screenshots, PiP exit.
 
 use super::*;
+use crate::playstate::Phase;
 
 /// Quality-menu choices: persisted `quality_override` value → button label.
 const QUALITY_CHOICES: [(&str, &str); 9] = [
@@ -27,10 +28,22 @@ impl VeytuneApp {
         }
     }
 
-    /// Live stream resolution (`1920×1080`) once mpv reports params.
+    /// What the player is waiting for, or else the resolution
+    /// (`1920×1080`) once mpv reports it.
     fn resolution_label(session: &PlayerSession) -> Option<String> {
-        (session.video_w > 0 && session.video_h > 0)
-            .then(|| format!("{}×{}", session.video_w, session.video_h))
+        match crate::playstate::phase(session.loaded, session.paused, session.buffering) {
+            Phase::Loading => Some("Loading…".to_owned()),
+            Phase::Buffering => Some("Buffering…".to_owned()),
+            Phase::Playing | Phase::Paused => (session.video_w > 0 && session.video_h > 0)
+                .then(|| format!("{}×{}", session.video_w, session.video_h)),
+        }
+    }
+
+    fn decoder_hint(session: &PlayerSession) -> String {
+        match session.hwdec.as_str() {
+            "" => "Decoding in software".to_owned(),
+            method => format!("Hardware decoding: {method}"),
+        }
     }
 
     /// Persist the current player's position for its video (if any).
@@ -61,6 +74,13 @@ impl VeytuneApp {
     /// and only then destroy the embed child window. Destroying the X11
     /// surface first leaves mpv stuck in X teardown and orphaned.
     pub(super) fn stop_player(&mut self) {
+        self.end_session();
+        self.clear_embed();
+    }
+
+    /// Stop mpv but keep the video surface, and with it PiP and
+    /// fullscreen, for a player that is about to take over.
+    fn end_session(&mut self) {
         self.save_player_progress();
         if let Some(session) = self.player.take() {
             let PlayerSession {
@@ -83,14 +103,75 @@ impl VeytuneApp {
                 let _ = std::fs::remove_file(ipc);
             }
         }
-        self.clear_embed();
+    }
+
+    /// Replace mpv and carry on from `position` as the user left it.
+    fn restart_player(&mut self, position: f64) {
+        let Some(session) = &self.player else {
+            return;
+        };
+        let video = session.video.clone();
+        let (paused, speed, loop_on, fullscreen) = (
+            session.paused,
+            session.speed,
+            session.loop_on,
+            session.fullscreen,
+        );
+        // Before the tracks are listed there is nothing new to remember.
+        let captions = if session.subtitles.is_empty() {
+            session.restore_captions.clone()
+        } else {
+            Some(
+                session
+                    .subtitles
+                    .iter()
+                    .find(|track| track.selected)
+                    .map(|track| track.lang.clone()),
+            )
+        };
+        self.end_session();
+        self.pending_seek = position;
+        self.play_video(&video);
+        let Some(session) = &mut self.player else {
+            self.pending_seek = 0.0;
+            self.clear_embed();
+            return;
+        };
+        session.paused = paused;
+        session.speed = speed;
+        session.loop_on = loop_on;
+        session.fullscreen = fullscreen;
+        session.restore_captions = captions;
+        session.handle.set_pause(paused);
+        session.handle.set_speed(speed);
+        session.handle.set_loop(loop_on);
+        if fullscreen {
+            session.handle.set_fullscreen(true);
+        }
+    }
+
+    /// Restart after a crash or a lost connection, a limited number of
+    /// times; after that the user decides.
+    pub(super) fn recover_playback(&mut self, reason: &str) {
+        let Some(session) = &self.player else {
+            return;
+        };
+        let position = session.position.max(session.seek_on_load);
+        if self.recovery.allow(&session.video_id, position) {
+            self.restart_player(position);
+            if self.player.is_some() {
+                self.notify(format!("{reason}. Resuming…"));
+            }
+        } else {
+            self.fail_playback(reason);
+        }
     }
 
     /// Stop after mpv reported a failure and offer to try again.
     pub(super) fn fail_playback(&mut self, reason: &str) {
-        let retry = self.player.as_ref().and_then(|session| {
-            let video = self.watch.clone().filter(|w| w.id == session.video_id)?;
-            Some((video, session.position.max(session.seek_on_load)))
+        let retry = self.player.as_ref().map(|session| {
+            let position = session.position.max(session.seek_on_load);
+            (session.video.clone(), position)
         });
         self.stop_player();
         self.retry = retry;
@@ -105,13 +186,8 @@ impl VeytuneApp {
         let Some(session) = &self.player else {
             return;
         };
-        let position = session.position;
-        let Some(current) = self.watch.clone().filter(|w| w.id == session.video_id) else {
-            return;
-        };
-        self.pending_seek = position;
-        self.stop_player();
-        self.play_video(&current);
+        let position = session.position.max(session.seek_on_load);
+        self.restart_player(position);
         self.status_message = format!("Restarted at {}", crate::player::format_time(position));
     }
 
@@ -120,6 +196,11 @@ impl VeytuneApp {
         let language = match pick {
             CcPick::Auto => {
                 self.auto_captions = true;
+                if let Some(session) = &mut self.player {
+                    // The new track is the point; do not restore the old.
+                    session.subtitles.clear();
+                    session.restore_captions = None;
+                }
                 self.restart_current_playback();
                 return;
             }
@@ -178,6 +259,13 @@ impl VeytuneApp {
             if let Some(session) = &mut self.player {
                 session.handle.loadfile(&url);
                 session.handle.set_pause(false);
+                session.video = video.clone();
+                session.loads += 1;
+                session.loaded = false;
+                session.buffering = false;
+                session.live = false;
+                session.paused = false;
+                session.restore_captions = None;
                 session.video_id = video.id.clone();
                 session.title = video.title.clone();
                 session.position = 0.0;
@@ -331,6 +419,14 @@ impl VeytuneApp {
                             pick_auto: self.auto_captions,
                             extractor_error: None,
                             ipc: ipc_path,
+                            video: video.clone(),
+                            loads: 1,
+                            started: 0,
+                            loaded: false,
+                            buffering: false,
+                            live: false,
+                            hwdec: String::new(),
+                            restore_captions: None,
                         });
                         self.pending_seek = 0.0;
                         self.status_message = format!("Playing {} (mpv)", video.title);
@@ -523,7 +619,8 @@ impl VeytuneApp {
                 cc_toggle = true;
             }
             if let Some(res) = Self::resolution_label(session) {
-                ui.label(RichText::new(res).size(9.0).color(theme::p().text_dim));
+                ui.label(RichText::new(res).size(9.0).color(theme::p().text_dim))
+                    .on_hover_text(Self::decoder_hint(session));
             }
             if ui
                 .add_sized(
@@ -734,7 +831,8 @@ impl VeytuneApp {
                 session.handle.set_speed(next);
             }
             if let Some(res) = Self::resolution_label(session) {
-                ui.label(RichText::new(res).size(9.0).color(theme::p().text_dim));
+                ui.label(RichText::new(res).size(9.0).color(theme::p().text_dim))
+                    .on_hover_text(Self::decoder_hint(session));
             }
             if ui
                 .add_sized(
@@ -1017,6 +1115,7 @@ impl VeytuneApp {
             }
         }
         if actions.stop {
+            self.recovery.reset();
             self.stop_player();
             self.status_message = "Playback stopped".to_owned();
         }

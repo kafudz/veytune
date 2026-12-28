@@ -340,6 +340,11 @@ impl VeytuneApp {
                 match event {
                     PlayerEvent::Property { name, value } => {
                         if let Some(session) = &mut self.player {
+                            if session.started < session.loads
+                                && matches!(name.as_str(), "time-pos" | "duration" | "eof-reached")
+                            {
+                                continue;
+                            }
                             match name.as_str() {
                                 "time-pos" => {
                                     if let Some(v) = value.as_f64() {
@@ -348,6 +353,7 @@ impl VeytuneApp {
                                 }
                                 "duration" => {
                                     if let Some(v) = value.as_f64() {
+                                        session.live |= crate::playstate::grew(session.duration, v);
                                         session.duration = v;
                                         if session.seek_on_load > 0.0 && v > 0.0 {
                                             let target = session.seek_on_load.min(v);
@@ -387,6 +393,20 @@ impl VeytuneApp {
                                 // clears the flag).
                                 "track-list" => {
                                     session.subtitles = crate::player::subtitle_tracks(&value);
+                                    if let Some(wanted) = session.restore_captions.clone() {
+                                        let id = wanted.as_ref().and_then(|lang| {
+                                            let mut tracks = session.subtitles.iter();
+                                            tracks.find(|t| t.lang == *lang).map(|t| t.id)
+                                        });
+                                        // Keep waiting until the language is listed.
+                                        if wanted.is_none() || id.is_some() {
+                                            session.handle.set_subtitle(id);
+                                            session.pick_auto = false;
+                                            if !session.subtitles.is_empty() {
+                                                session.restore_captions = None;
+                                            }
+                                        }
+                                    }
                                     let auto = session
                                         .subtitles
                                         .iter()
@@ -398,6 +418,15 @@ impl VeytuneApp {
                                         }
                                     }
                                 }
+                                "paused-for-cache" => {
+                                    session.buffering = value.as_bool() == Some(true);
+                                }
+                                "hwdec-current" => {
+                                    session.hwdec = match value.as_str() {
+                                        Some("no") | None => String::new(),
+                                        Some(method) => method.to_owned(),
+                                    };
+                                }
                                 "chapter-list" => {
                                     session.chapters = chapters_from(&value);
                                 }
@@ -406,13 +435,30 @@ impl VeytuneApp {
                             }
                         }
                     }
-                    PlayerEvent::Ended => ended = true,
+                    PlayerEvent::Started(load) => {
+                        if let Some(session) = &mut self.player {
+                            session.started = load;
+                            session.ended = false;
+                        }
+                    }
+                    PlayerEvent::Loaded => {
+                        if let Some(session) = &mut self.player {
+                            session.loaded = session.started >= session.loads;
+                        }
+                    }
+                    PlayerEvent::Ended => {
+                        let current = self.player.as_ref().is_some_and(|s| s.started >= s.loads);
+                        ended |= current;
+                    }
                     PlayerEvent::ExtractorError(text) => {
                         if let Some(session) = &mut self.player {
                             session.extractor_error.get_or_insert(text);
                         }
                     }
                     PlayerEvent::Failed(reason) => {
+                        if self.player.as_ref().is_some_and(|s| s.started < s.loads) {
+                            continue;
+                        }
                         let cause = self.player.as_mut().and_then(|s| s.extractor_error.take());
                         failure = Some(cause.unwrap_or(reason));
                     }
@@ -422,8 +468,22 @@ impl VeytuneApp {
                     PlayerEvent::Disconnected => disconnected = true,
                 }
             }
-            // A late end event for the previous file arrives before the
-            // new one has a duration; it must not skip the new video.
+            // An end without the end being reached is a fault, not a cue
+            // for the next video.
+            let mut interrupted = false;
+            if let Some(session) = self.player.as_ref().filter(|_| ended) {
+                if session.live {
+                    failure.get_or_insert_with(|| {
+                        "the live stream ended or was interrupted".to_owned()
+                    });
+                    ended = false;
+                } else if !session.loop_on
+                    && crate::playstate::cut_short(session.position, session.duration)
+                {
+                    interrupted = true;
+                    ended = false;
+                }
+            }
             let finished = self
                 .player
                 .as_ref()
@@ -471,9 +531,17 @@ impl VeytuneApp {
             }
             if let Some(reason) = failure {
                 self.fail_playback(&reason);
+            } else if interrupted {
+                self.recover_playback("The connection was lost");
             } else if disconnected && self.player.is_some() {
-                self.stop_player();
-                self.status_message = "Playback ended".to_owned();
+                // Closing mpv's own window is a clean exit; anything else
+                // is a crash.
+                if self.player.as_mut().is_some_and(exited_cleanly) {
+                    self.stop_player();
+                    self.status_message = "Playback ended".to_owned();
+                } else {
+                    self.recover_playback("The video player stopped unexpectedly");
+                }
             }
         }
 
@@ -797,6 +865,7 @@ impl eframe::App for VeytuneApp {
                 });
             if retry {
                 if let Some((video, position)) = self.retry.take() {
+                    self.recovery.reset();
                     self.pending_seek = position;
                     self.current_tab = Tab::Watch;
                     self.play_video(&video);
@@ -932,4 +1001,16 @@ impl eframe::App for VeytuneApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(wait));
         }
     }
+}
+
+/// Whether mpv, having closed its socket, also exits successfully.
+fn exited_cleanly(session: &mut PlayerSession) -> bool {
+    for _ in 0..50 {
+        match session.child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(_) => break,
+        }
+    }
+    false
 }

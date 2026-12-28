@@ -1,4 +1,5 @@
 mod app;
+mod backup;
 mod dearrow;
 mod feed;
 mod importer;
@@ -7,6 +8,7 @@ mod lifecycle;
 mod model;
 mod persist;
 mod player;
+mod playstate;
 mod posts;
 mod proxy;
 mod storage;

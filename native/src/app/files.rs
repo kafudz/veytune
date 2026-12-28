@@ -5,6 +5,15 @@ use super::*;
 pub(super) enum FileChooserMode {
     Export(importer::SubscriptionExport),
     Import,
+    Backup,
+    Restore,
+}
+
+impl FileChooserMode {
+    /// Whether an existing file is picked, not a name to save under.
+    fn reads(&self) -> bool {
+        matches!(self, Self::Import | Self::Restore)
+    }
 }
 
 struct Entry {
@@ -42,7 +51,7 @@ impl FileChooser {
 
     /// Open a folder. It is read once here, not on every frame.
     fn go(&mut self, dir: PathBuf) {
-        let importing = matches!(self.mode, FileChooserMode::Import);
+        let importing = self.mode.reads();
         self.entries = std::fs::read_dir(&dir)
             .into_iter()
             .flatten()
@@ -78,11 +87,11 @@ impl FileChooser {
     /// The file the confirm button would act on.
     fn target(&self) -> Option<PathBuf> {
         match self.mode {
-            FileChooserMode::Export(_) => {
+            FileChooserMode::Export(_) | FileChooserMode::Backup => {
                 let name = self.name_edit.trim();
                 (!name.is_empty()).then(|| self.dir.join(name))
             }
-            FileChooserMode::Import => self.selected.clone(),
+            FileChooserMode::Import | FileChooserMode::Restore => self.selected.clone(),
         }
     }
 }
@@ -210,6 +219,22 @@ impl VeytuneApp {
         ));
     }
 
+    pub(super) fn open_backup_chooser(&mut self) {
+        self.file_chooser = Some(FileChooser::new(
+            FileChooserMode::Backup,
+            self.export_dir(),
+            format!("veytune-backup-{}.json", today_civil_string()),
+        ));
+    }
+
+    pub(super) fn open_restore_chooser(&mut self) {
+        self.file_chooser = Some(FileChooser::new(
+            FileChooserMode::Restore,
+            self.export_dir(),
+            String::new(),
+        ));
+    }
+
     pub(super) fn draw_file_chooser(&mut self, ctx: &egui::Context) {
         let Some(mut state) = self.file_chooser.take() else {
             return;
@@ -225,6 +250,11 @@ impl VeytuneApp {
             FileChooserMode::Import => (
                 "Import subscriptions",
                 "OPML, XML, JSON, CSV and Veytune DB files are listed.",
+            ),
+            FileChooserMode::Backup => ("Back up everything", "Choose a folder and a file name."),
+            FileChooserMode::Restore => (
+                "Restore a backup",
+                "Adds what is missing; nothing you have is removed.",
             ),
         };
         let export_dir = self.export_dir();
@@ -323,9 +353,7 @@ impl VeytuneApp {
                                                 state.selected = Some(entry.path.clone());
                                                 state.name_edit.clone_from(&entry.name);
                                             }
-                                            if row.double_clicked()
-                                                && matches!(state.mode, FileChooserMode::Import)
-                                            {
+                                            if row.double_clicked() && state.mode.reads() {
                                                 confirmed = Some(entry.path.clone());
                                             }
                                         }
@@ -342,10 +370,9 @@ impl VeytuneApp {
                 ui.add_space(8.0);
 
                 let target = state.target();
-                let replaces = matches!(state.mode, FileChooserMode::Export(_))
-                    && target.as_ref().is_some_and(|p| p.is_file());
+                let replaces = !state.mode.reads() && target.as_ref().is_some_and(|p| p.is_file());
                 match state.mode {
-                    FileChooserMode::Export(_) => {
+                    FileChooserMode::Export(_) | FileChooserMode::Backup => {
                         ui.horizontal(|ui| {
                             ui.label("Save as");
                             ui.add(
@@ -357,7 +384,7 @@ impl VeytuneApp {
                             ui.colored_label(colors.error, "A file with this name exists.");
                         }
                     }
-                    FileChooserMode::Import => {
+                    FileChooserMode::Import | FileChooserMode::Restore => {
                         let name = state
                             .selected
                             .as_ref()
@@ -372,9 +399,11 @@ impl VeytuneApp {
                 ui.add_space(6.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let label = match state.mode {
-                        FileChooserMode::Export(_) if replaces => "Replace",
+                        _ if replaces => "Replace",
                         FileChooserMode::Export(_) => "Export",
                         FileChooserMode::Import => "Import",
+                        FileChooserMode::Backup => "Back up",
+                        FileChooserMode::Restore => "Restore",
                     };
                     let primary = egui::Button::new(RichText::new(label).strong())
                         .fill(colors.accent)
@@ -397,6 +426,8 @@ impl VeytuneApp {
                     self.subscriptions_import_path_edit = path.display().to_string();
                     self.import_subscriptions_file();
                 }
+                FileChooserMode::Backup => self.export_backup_to(path),
+                FileChooserMode::Restore => self.restore_backup_from(path, ctx),
             }
             return;
         }

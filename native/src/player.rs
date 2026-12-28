@@ -29,6 +29,10 @@ use std::{
 pub enum PlayerEvent {
     /// An observed property changed (`time-pos`, `duration`, `pause`, …).
     Property { name: String, value: Value },
+    /// mpv began the file of this `loadfile` call (1 for the first).
+    Started(u64),
+    /// The current file is open and playable.
+    Loaded,
     /// Playback reached the end of the current file.
     Ended,
     /// mpv could not play the file (extraction, network or format error).
@@ -147,6 +151,10 @@ pub fn parse_event_line(line: &str) -> Option<PlayerEvent> {
             (value.get("prefix")?.as_str()? == "ytdl_hook" && text.starts_with("ERROR"))
                 .then(|| PlayerEvent::ExtractorError(text.chars().take(200).collect()))
         }
+        "start-file" => Some(PlayerEvent::Started(
+            value.get("playlist_entry_id")?.as_u64()?,
+        )),
+        "file-loaded" => Some(PlayerEvent::Loaded),
         "end-file" => {
             // reason: eof | stop | quit | error | redirect
             match value.get("reason").and_then(Value::as_str) {
@@ -196,6 +204,8 @@ pub fn connect(
         (7, "eof-reached"),
         (8, "chapter-list"),
         (9, "track-list"),
+        (10, "paused-for-cache"),
+        (11, "hwdec-current"),
     ] {
         handle.send(observe_property(name, id));
     }
@@ -1015,6 +1025,12 @@ pub fn base_args(format: &str) -> Vec<String> {
         "--ytdl-raw-options-append=no-js-runtimes=--js-runtimes=quickjs".to_owned(),
         format!("--ytdl-format={format}"),
         "--title=Veytune".to_owned(),
+        // Ride out a dropped connection instead of ending the video, and
+        // give up on a silent one.
+        "--network-timeout=30".to_owned(),
+        "--stream-lavf-o-append=reconnect=1".to_owned(),
+        "--stream-lavf-o-append=reconnect_streamed=1".to_owned(),
+        "--stream-lavf-o-append=reconnect_delay_max=5".to_owned(),
     ]
 }
 
@@ -1277,9 +1293,9 @@ mod tests {
             use std::io::BufRead as _;
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut received: Vec<String> = Vec::new();
-            // log request + loadfile + 9 observers, then one client command.
+            // log request + loadfile + 11 observers, then one client command.
             let mut line = String::new();
-            for _ in 0..12 {
+            for _ in 0..14 {
                 line.clear();
                 if reader.read_line(&mut line).unwrap() == 0 {
                     break;
@@ -1342,5 +1358,17 @@ mod tests {
             "{received:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_start_and_load_events_are_reported() {
+        assert!(matches!(
+            parse_event_line(r#"{"event":"start-file","playlist_entry_id":2}"#),
+            Some(PlayerEvent::Started(2))
+        ));
+        assert!(matches!(
+            parse_event_line(r#"{"event":"file-loaded"}"#),
+            Some(PlayerEvent::Loaded)
+        ));
     }
 }

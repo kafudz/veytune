@@ -178,6 +178,15 @@ fn existing_settings_path() -> PathBuf {
     existing_config_file("settings.json")
 }
 
+/// Whether writing to `path` would replace something Veytune stores.
+pub fn is_own_file(path: &std::path::Path) -> bool {
+    let real = |p: &std::path::Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let parent = path.parent().map(real);
+    std::iter::once(config_subdir())
+        .chain(legacy_config_subdirs())
+        .any(|dir| parent.as_deref() == Some(real(&dir).as_path()))
+}
+
 pub fn library_path() -> PathBuf {
     config_subdir().join("library.json")
 }
@@ -779,6 +788,8 @@ pub fn save_settings(settings: &Settings) -> Result<()> {
 impl Stored for Settings {}
 
 impl Stored for LibraryState {
+    const VERSION: u32 = 2;
+
     fn normalize(&mut self) {
         self.history
             .sort_by_key(|h| std::cmp::Reverse(h.time_watched));

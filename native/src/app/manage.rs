@@ -662,6 +662,22 @@ impl VeytuneApp {
             });
         });
 
+        settings_section(ui, "Backup", |ui| {
+            hint(
+                ui,
+                "One file with subscriptions, history, playlists and preferences. The proxy address is left out.",
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.small_button("Back up everything…").clicked() {
+                    self.open_backup_chooser();
+                }
+                if ui.small_button("Restore backup…").clicked() {
+                    self.open_restore_chooser();
+                }
+            });
+        });
+
         settings_section(ui, "External tools", |ui| {
             ui.label(format!(
                 "yt-dlp: {}",
