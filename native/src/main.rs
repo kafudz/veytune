@@ -1,6 +1,7 @@
 mod app;
 mod backup;
 mod dearrow;
+mod engine;
 mod feed;
 mod importer;
 mod invidious;

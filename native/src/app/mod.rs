@@ -1228,6 +1228,7 @@ impl VeytuneApp {
         let (version_tx, version_rx) = mpsc::channel();
         let mut workers = Workers::default();
         workers.spawn(move || {
+            crate::ytdlp::check_quickjs();
             let result = version_probe.version().map_err(|error| error.to_string());
             let _ = version_tx.send(result);
         });

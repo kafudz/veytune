@@ -28,7 +28,7 @@ depends=(
   'libxrandr'
   'mpv'
   'wayland'
-  'python' 'quickjs-ng'
+  'python' 'quickjs-ng>=0.12.0'
 )
 makedepends=('cargo' 'git')
 provides=('veytune')

@@ -3,6 +3,7 @@
 //! thumbnails, downloads, feeds, comments, channel).
 
 use super::*;
+use crate::engine::Playback;
 
 impl VeytuneApp {
     fn receive_background_events(&mut self, ctx: &egui::Context) {
@@ -318,6 +319,13 @@ impl VeytuneApp {
             }
         }
 
+        // Background extraction gives way while a video opens and plays.
+        self.ytdlp.set_playback(match &self.player {
+            None => Playback::Idle,
+            Some(s) if !s.loaded && s.extractor_error.is_none() => Playback::Loading,
+            Some(_) => Playback::Playing,
+        });
+
         // Integrated mpv player events.
         if self.player.is_some() {
             let mut drained: Vec<PlayerEvent> = Vec::new();
@@ -444,6 +452,9 @@ impl VeytuneApp {
                     PlayerEvent::Loaded => {
                         if let Some(session) = &mut self.player {
                             session.loaded = session.started >= session.loads;
+                            if session.loaded {
+                                session.handle.request_extraction();
+                            }
                         }
                     }
                     PlayerEvent::Ended => {
@@ -461,6 +472,11 @@ impl VeytuneApp {
                         }
                         let cause = self.player.as_mut().and_then(|s| s.extractor_error.take());
                         failure = Some(cause.unwrap_or(reason));
+                    }
+                    PlayerEvent::Extraction(json) => {
+                        if let Some(session) = self.player.as_ref().filter(|s| s.loaded) {
+                            self.ytdlp.remember_extraction(&session.video_id, json);
+                        }
                     }
                     PlayerEvent::ConnectFailed => {
                         failure = Some("mpv did not open its control socket".to_owned());

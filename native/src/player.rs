@@ -39,6 +39,8 @@ pub enum PlayerEvent {
     Failed(String),
     /// An error line from mpv's yt-dlp hook: why a video could not load.
     ExtractorError(String),
+    /// yt-dlp's JSON for the file that was just loaded.
+    Extraction(String),
     /// The IPC socket never became available.
     ConnectFailed,
     /// The IPC connection closed (mpv exited or was stopped).
@@ -55,6 +57,11 @@ pub struct PlayerHandle {
 }
 
 impl PlayerHandle {
+    /// Ask for yt-dlp's JSON of the loaded file (`PlayerEvent::Extraction`).
+    pub fn request_extraction(&self) {
+        self.send(extraction_request());
+    }
+
     fn send(&self, line: String) {
         if let Some(sender) = &self.commands {
             let _ = sender.send(line);
@@ -135,10 +142,27 @@ fn observe_property(name: &str, id: u64) -> String {
     json!({"command": ["observe_property", id, name]}).to_string()
 }
 
+const EXTRACTION_REQUEST: u64 = 100;
+
+/// Asks for the JSON of the video mpv just opened.
+fn extraction_request() -> String {
+    json!({
+        "command": ["get_property", "user-data/mpv/ytdl/json-subprocess-result"],
+        "request_id": EXTRACTION_REQUEST,
+    })
+    .to_string()
+}
+
 /// Parse one IPC JSON line into an event. Returns `None` for command
 /// replies (`error`/`request_id` acknowledgements) and unrecognised lines.
 pub fn parse_event_line(line: &str) -> Option<PlayerEvent> {
     let value: Value = serde_json::from_str(line).ok()?;
+    if value.get("request_id").and_then(Value::as_u64) == Some(EXTRACTION_REQUEST) {
+        // mpv 0.39+ keeps what its yt-dlp printed; older ones reply with
+        // an error and no data.
+        let json = value.get("data")?.get("stdout")?.as_str()?;
+        return Some(PlayerEvent::Extraction(json.to_owned()));
+    }
     match value.get("event")?.as_str()? {
         "property-change" => Some(PlayerEvent::Property {
             name: value.get("name")?.as_str()?.to_owned(),
@@ -1153,6 +1177,17 @@ pub fn format_time(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mpvs_extraction_reply_is_passed_on() {
+        let reply = r#"{"data":{"status":0,"stdout":"{}"},"request_id":100,"error":"success"}"#;
+        assert!(matches!(
+            parse_event_line(reply),
+            Some(PlayerEvent::Extraction(json)) if json == "{}"
+        ));
+        let old_mpv = r#"{"request_id":100,"error":"property not found"}"#;
+        assert!(parse_event_line(old_mpv).is_none());
+    }
 
     #[test]
     fn parses_property_and_end_events() {

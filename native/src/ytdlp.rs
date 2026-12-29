@@ -1,3 +1,4 @@
+use crate::engine::{Extractions, Flight, Gate, Metrics, Playback, Priority, Stat};
 use crate::lifecycle::{collect, drain, kill_group, supervised};
 use crate::model::{Chapter, Comment, DownloadEvent, Video};
 use anyhow::{anyhow, bail, Context, Result};
@@ -42,7 +43,47 @@ pub fn format_selector(max_height: u32) -> String {
 #[derive(Clone, Debug)]
 pub struct YtDlp {
     executable: PathBuf,
+    engine: Arc<Engine>,
 }
+
+/// State shared by every clone: one app, one set of limits.
+struct Engine {
+    gate: Gate,
+    videos: Flight<Video>,
+    comments: Flight<Vec<Comment>>,
+    listings: Flight<Listing>,
+    extractions: Extractions,
+    metrics: Metrics,
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Engine")
+    }
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self {
+            gate: Gate::new(std::thread::available_parallelism().map_or(1, |n| n.get())),
+            videos: Flight::default(),
+            comments: Flight::default(),
+            listings: Flight::default(),
+            extractions: Extractions::default(),
+            metrics: Metrics::default(),
+        }
+    }
+}
+
+/// A channel or list page: its videos and, for a channel, the picture.
+type Listing = (Vec<Video>, Option<String>);
+
+/// Metadata and comments need no media URLs, so YouTube's JavaScript (the
+/// expensive part) is not run for them.
+const NO_PLAYER_JS: &str = "player_skip=js";
+const VIDEO_TTL: Duration = Duration::from_secs(10 * 60);
+const COMMENTS_TTL: Duration = Duration::from_secs(5 * 60);
+const TAB_TTL: Duration = Duration::from_secs(2 * 60);
 
 #[derive(Debug, Deserialize)]
 struct SearchDump {
@@ -58,6 +99,29 @@ struct SearchDump {
 /// yt-dlp runs YouTube's JavaScript with QuickJS (`qjs`) and nothing else.
 /// By default it would look for Deno only.
 const JS_ARGS: [&str; 3] = ["--no-js-runtimes", "--js-runtimes", "quickjs"];
+
+/// A warning if the `qjs` yt-dlp will find is one of the very slow ones.
+pub fn check_quickjs() {
+    let _ = QUICKJS.set(probe_quickjs());
+}
+
+/// What `check_quickjs` found wrong, once it has run.
+pub fn quickjs_problem() -> Option<&'static str> {
+    QUICKJS.get()?.as_deref()
+}
+
+static QUICKJS: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+fn probe_quickjs() -> Option<String> {
+    match Command::new("qjs")
+        .arg("--help")
+        .stdin(Stdio::null())
+        .output()
+    {
+        Ok(out) => crate::engine::quickjs_warning(&String::from_utf8_lossy(&out.stdout)),
+        Err(_) => Some("QuickJS (qjs) was not found; YouTube playback needs it".to_owned()),
+    }
+}
 
 /// Joins the one-JSON-document-per-line output of a multi-tab listing.
 /// The flag says whether the Videos tab was among them.
@@ -88,6 +152,17 @@ fn merge_tabs(stdout: &[u8]) -> (Vec<Video>, Option<String>, bool) {
         }
     }
     (videos, avatar, has_videos_tab)
+}
+
+/// Videos of every document, first occurrence wins.
+fn merge_lists(stdout: &[u8]) -> Vec<Video> {
+    let mut seen = std::collections::HashSet::new();
+    stdout
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<SearchDump>(line).ok())
+        .flat_map(|dump| entries_to_videos(dump.entries))
+        .filter(|video| seen.insert(video.id.clone()))
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -237,21 +312,21 @@ fn entries_to_videos(entries: Vec<Option<VideoDump>>) -> Vec<Video> {
         .collect()
 }
 
-/// Listings give way to playback and the rest of the desktop.
-fn lower_priority(cmd: &mut Command) {
+/// Background work gives way to playback and the rest of the desktop.
+fn lower_priority(cmd: &mut Command, nice: i32) {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt as _;
         // SAFETY: `setpriority` is async-signal-safe, as pre_exec requires.
         unsafe {
-            cmd.pre_exec(|| {
-                libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+            cmd.pre_exec(move || {
+                libc::setpriority(libc::PRIO_PROCESS, 0, nice);
                 Ok(())
             });
         }
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = cmd;
+    let _ = (cmd, nice);
 }
 
 /// Forward the file names recorded so far; true once one is known.
@@ -341,7 +416,10 @@ impl YtDlp {
             .or_else(|| std::env::var_os("FREETUBE_YT_DLP_PATH"))
             .map(PathBuf::from)
             .unwrap_or_else(|| default_executable(dirs::home_dir(), Path::new(PACKAGED_YT_DLP)));
-        Self { executable }
+        Self {
+            executable,
+            engine: Arc::default(),
+        }
     }
 
     pub fn executable(&self) -> &Path {
@@ -360,12 +438,72 @@ impl YtDlp {
 
     #[cfg(test)]
     pub(crate) fn with_executable(executable: PathBuf) -> Self {
-        Self { executable }
+        Self {
+            executable,
+            engine: Arc::default(),
+        }
+    }
+
+    pub fn set_playback(&self, playback: Playback) {
+        self.engine.gate.set_playback(playback);
+    }
+
+    /// mpv's yt-dlp already did the work of extracting this video.
+    pub fn remember_extraction(&self, video_id: &str, json: String) {
+        self.engine.extractions.remember(video_id, json);
+    }
+
+    pub fn stats(&self) -> Vec<(&'static str, Stat)> {
+        self.engine.metrics.snapshot()
+    }
+
+    /// One bounded, counted yt-dlp run.
+    fn run_job(
+        &self,
+        kind: &'static str,
+        priority: Priority,
+        args: &[String],
+        timeout: Duration,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<CapturedOutput> {
+        let queued = Instant::now();
+        let _permit = self.engine.gate.acquire(priority, cancel)?;
+        let started = Instant::now();
+        let nice = match priority {
+            Priority::Background => 15,
+            _ if args.iter().any(|a| a == "--flat-playlist") => 10,
+            _ => 0,
+        };
+        let output = self.run_capture_inner(args, timeout, cancel, nice);
+        self.engine.metrics.ran(
+            kind,
+            started - queued,
+            started.elapsed(),
+            output.as_ref().is_ok_and(|o| o.status_success),
+        );
+        output
+    }
+
+    /// Share `fetch` with anyone else asking for `key`.
+    fn shared<V: Clone>(
+        &self,
+        kind: &'static str,
+        flight: &Flight<V>,
+        key: &str,
+        ttl: Duration,
+        cancel: Option<&AtomicBool>,
+        fetch: impl FnOnce() -> Result<V>,
+    ) -> Result<V> {
+        let (value, shared) = flight.get(key, ttl, cancel, fetch)?;
+        if shared {
+            self.engine.metrics.shared(kind);
+        }
+        Ok(value)
     }
 
     /// Run yt-dlp capturing stdout/stderr, killing it after `timeout`.
     fn run_capture(&self, args: &[String], timeout: Duration) -> Result<CapturedOutput> {
-        self.run_capture_inner(args, timeout, None)
+        self.run_capture_inner(args, timeout, None, 0)
     }
 
     /// Reader threads drain both pipes concurrently: polling `try_wait`
@@ -377,13 +515,14 @@ impl YtDlp {
         args: &[String],
         timeout: Duration,
         cancel: Option<&std::sync::atomic::AtomicBool>,
+        nice: i32,
     ) -> Result<CapturedOutput> {
         let mut command = Command::new(&self.executable);
         set_pdeathsig(&mut command);
         // Its own group, so cancelling also reaches the JavaScript runtime.
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        if args.iter().any(|a| a == "--flat-playlist") {
-            lower_priority(&mut command);
+        if nice > 0 {
+            lower_priority(&mut command, nice);
         }
         let mut child = command
             .args(JS_ARGS)
@@ -456,7 +595,7 @@ impl YtDlp {
         limit: usize,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<Vec<Video>> {
-        self.search_inner(query, limit, Some(cancel), None)
+        self.search_inner(query, limit, Some(cancel))
     }
 
     fn search_inner(
@@ -464,7 +603,6 @@ impl YtDlp {
         query: &str,
         limit: usize,
         cancel: Option<&std::sync::atomic::AtomicBool>,
-        geo_country: Option<&str>,
     ) -> Result<Vec<Video>> {
         let query = query.trim();
         if query.is_empty() {
@@ -490,13 +628,15 @@ impl YtDlp {
         .map(|s| s.to_string())
         .collect();
         args.push(limit.to_string());
-        if let Some(country) = geo_country {
-            args.push("--geo-bypass-country".to_owned());
-            args.push(country.to_owned());
-        }
         args.push(format!("ytsearch{limit}:{query}"));
 
-        let output = self.run_capture_inner(&args, CAPTURE_TIMEOUT, cancel)?;
+        let output = self.run_job(
+            "search",
+            Priority::Interactive,
+            &args,
+            CAPTURE_TIMEOUT,
+            cancel,
+        )?;
         if !output.status_success {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let details = last_line(&stderr).unwrap_or("unknown yt-dlp error");
@@ -517,32 +657,67 @@ impl YtDlp {
     /// has no ytmsearch, so search is the remaining path).
     fn merged_search(&self, queries: &[&str], limit: usize) -> Result<Vec<Video>> {
         let limit = limit.clamp(1, 50);
-        let per = (limit / queries.len().max(1)).max(1);
-        let mut merged: Vec<Video> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut last_err: Option<anyhow::Error> = None;
-        for query in queries {
-            match self.search_inner(query, per, None, Some("US")) {
-                Ok(vids) => {
-                    for v in vids {
-                        if seen.insert(v.id.clone()) {
-                            merged.push(v);
-                        }
-                    }
+        let per = (limit / queries.len().max(1)).clamp(1, 30);
+        let targets = queries.iter().map(|q| format!("ytsearch{per}:{q}"));
+        self.merged_lists(&["--geo-bypass-country", "US"], targets, per, limit)
+    }
+
+    /// Several list pages from one yt-dlp process: starting it is the
+    /// costly part. It prints one JSON document per page.
+    fn merged_lists(
+        &self,
+        extra: &[&str],
+        targets: impl Iterator<Item = String>,
+        per: usize,
+        limit: usize,
+    ) -> Result<Vec<Video>> {
+        let targets: Vec<String> = targets.collect();
+        let key = format!("{limit} {}", targets.join(" "));
+        let listing = self.shared(
+            "category",
+            &self.engine.listings,
+            &key,
+            Duration::ZERO,
+            None,
+            || {
+                let mut args: Vec<String> = [
+                    "--ignore-config",
+                    "--dump-single-json",
+                    "--flat-playlist",
+                    "--skip-download",
+                    "--no-warnings",
+                    "--no-progress",
+                    "--no-colors",
+                    "--ignore-errors",
+                    "--extractor-args",
+                    "youtubetab:approximate_date",
+                    "--playlist-end",
+                ]
+                .map(str::to_owned)
+                .to_vec();
+                args.push(per.to_string());
+                args.extend(extra.iter().map(|s| (*s).to_owned()));
+                args.extend(targets.iter().cloned());
+                let output = self.run_job(
+                    "category",
+                    Priority::Interactive,
+                    &args,
+                    CAPTURE_TIMEOUT,
+                    None,
+                )?;
+                let mut merged = merge_lists(&output.stdout);
+                merged.truncate(limit);
+                if merged.is_empty() && !output.status_success {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    bail!(
+                        "Listing failed: {}",
+                        last_line(&stderr).unwrap_or("unknown yt-dlp error")
+                    );
                 }
-                Err(e) => last_err = Some(e),
-            }
-            if merged.len() >= limit {
-                break;
-            }
-        }
-        merged.truncate(limit);
-        if merged.is_empty() {
-            if let Some(e) = last_err {
-                return Err(e);
-            }
-        }
-        Ok(merged)
+                Ok((merged, None))
+            },
+        )?;
+        Ok(listing.0)
     }
 
     /// YouTube Music default feed (US searches, merged).
@@ -585,24 +760,7 @@ impl YtDlp {
             format!("https://www.youtube.com/results?search_query={topic}&sp=CAMSBAgDEAE%253D")
         });
         let per = (limit / urls.len()).max(1);
-        let mut merged: Vec<Video> = Vec::new();
-        let mut last_err = None;
-        for url in &urls {
-            match self.flat_list(url, per) {
-                Ok((videos, _)) => {
-                    for video in videos {
-                        if !merged.iter().any(|v| v.id == video.id) {
-                            merged.push(video);
-                        }
-                    }
-                }
-                Err(error) => last_err = Some(error),
-            }
-        }
-        match last_err {
-            Some(error) if merged.is_empty() => Err(error),
-            _ => Ok(merged),
-        }
+        self.merged_lists(&[], urls.into_iter(), per, limit.max(per * 4))
     }
 
     /// What a subscription refresh reads: the newest uploads, plus streams and
@@ -636,9 +794,18 @@ impl YtDlp {
         .to_vec();
         args.extend(["videos", "streams", "shorts"].map(|tab| format!("{base}/{tab}")));
 
-        // One retry: transient failures were silently dropping channels.
-        self.list_tabs(&args, cancel)
-            .or_else(|_| self.list_tabs(&args, cancel))
+        self.shared(
+            "refresh",
+            &self.engine.listings,
+            &format!("refresh {channel_id}"),
+            Duration::ZERO,
+            Some(cancel),
+            // One retry: transient failures were silently dropping channels.
+            || {
+                self.list_tabs(&args, cancel)
+                    .or_else(|_| self.list_tabs(&args, cancel))
+            },
+        )
     }
 
     fn list_tabs(
@@ -649,7 +816,13 @@ impl YtDlp {
         if cancel.load(Ordering::Relaxed) {
             bail!("yt-dlp operation cancelled");
         }
-        let output = self.run_capture_inner(args, CAPTURE_TIMEOUT, Some(cancel))?;
+        let output = self.run_job(
+            "refresh",
+            Priority::Background,
+            args,
+            CAPTURE_TIMEOUT,
+            Some(cancel),
+        )?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         let (videos, avatar, has_videos_tab) = merge_tabs(&output.stdout);
         // A channel without that tab is empty, not a failure.
@@ -724,7 +897,18 @@ impl YtDlp {
     }
 
     /// Flat listing of a YouTube list page, with approximate upload dates.
-    fn flat_list(&self, url: &str, limit: usize) -> Result<(Vec<Video>, Option<String>)> {
+    fn flat_list(&self, url: &str, limit: usize) -> Result<Listing> {
+        self.shared(
+            "channel",
+            &self.engine.listings,
+            &format!("{limit} {url}"),
+            TAB_TTL,
+            None,
+            || self.fetch_list(url, limit),
+        )
+    }
+
+    fn fetch_list(&self, url: &str, limit: usize) -> Result<Listing> {
         let mut args: Vec<String> = [
             "--ignore-config",
             "--dump-single-json",
@@ -744,7 +928,13 @@ impl YtDlp {
         args.push(limit.to_string());
         args.push(url.to_owned());
 
-        let output = self.run_capture(&args, CAPTURE_TIMEOUT)?;
+        let output = self.run_job(
+            "channel",
+            Priority::Interactive,
+            &args,
+            CAPTURE_TIMEOUT,
+            None,
+        )?;
         if !output.status_success {
             let stderr = String::from_utf8_lossy(&output.stderr);
             bail!(
@@ -775,6 +965,18 @@ impl YtDlp {
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Video> {
         validate_youtube_url(url)?;
+        self.shared(
+            "video info",
+            &self.engine.videos,
+            url,
+            VIDEO_TTL,
+            cancel,
+            || self.fetch_video_info(url, cancel),
+        )
+    }
+
+    fn fetch_video_info(&self, url: &str, cancel: Option<&AtomicBool>) -> Result<Video> {
+        let player_skip = format!("youtube:{NO_PLAYER_JS}");
         let args: Vec<String> = [
             "--ignore-config",
             "--dump-single-json",
@@ -783,13 +985,22 @@ impl YtDlp {
             "--no-progress",
             "--no-colors",
             "--no-playlist",
+            "--ignore-no-formats-error",
+            "--extractor-args",
+            &player_skip,
             url,
         ]
         .iter()
         .map(|s| s.to_string())
         .collect();
 
-        let output = self.run_capture_inner(&args, CAPTURE_TIMEOUT, cancel)?;
+        let output = self.run_job(
+            "video info",
+            Priority::Interactive,
+            &args,
+            CAPTURE_TIMEOUT,
+            cancel,
+        )?;
         if !output.status_success {
             let stderr = String::from_utf8_lossy(&output.stderr);
             bail!(
@@ -869,9 +1080,39 @@ impl YtDlp {
             ))
         });
 
+        // A video that was just played needs no second extraction. yt-dlp
+        // extracts afresh by itself if the saved media URLs no longer work.
+        let video_id = url_video_id(url);
+        let info = video_id
+            .and_then(|id| self.engine.extractions.recall(&id))
+            .zip(record.as_ref().map(|r| r.with_extension("info.json")))
+            .and_then(|(json, path)| {
+                // The scratch directory is private to this user.
+                std::fs::write(&path, json)
+                    .is_ok()
+                    .then_some(ScratchFile(path))
+            });
+        // Extraction is the CPU-heavy start of a download and takes a turn;
+        // the transfer and ffmpeg's merge that follow do not.
+        let queued = Instant::now();
+        let mut permit = match &info {
+            Some(_) => {
+                self.engine.metrics.shared("download extraction");
+                None
+            }
+            None => Some(
+                self.engine
+                    .gate
+                    .acquire(Priority::Download, Some(cancel))
+                    .map_err(|_| anyhow!("Download cancelled"))?,
+            ),
+        };
+        let extracting = Instant::now();
+
         let format = format_selector(options.max_height);
         let mut download_command = supervised(self.executable.as_os_str());
         set_pdeathsig(&mut download_command);
+        lower_priority(&mut download_command, 10);
         // Its own process group, so cancelling also reaches ffmpeg.
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut download_command, 0);
@@ -919,7 +1160,10 @@ impl YtDlp {
             .arg(destination)
             .arg("--output")
             .arg("%(title).160B [%(id)s].%(ext)s")
-            .arg(url)
+            .args(match &info {
+                Some(info) => vec!["--load-info-json".into(), info.0.clone().into_os_string()],
+                None => vec![url.into()],
+            })
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1009,6 +1253,17 @@ impl YtDlp {
                 continue;
             }
             let progress = parse_progress(clean);
+            if clean.starts_with("[download]") {
+                if let Some(permit) = permit.take() {
+                    drop(permit);
+                    self.engine.metrics.ran(
+                        "download extraction",
+                        extracting - queued,
+                        extracting.elapsed(),
+                        true,
+                    );
+                }
+            }
             // Throttle: forward a progress event only when the integer
             // percent changes; always forward informational lines.
             let send = match progress {
@@ -1132,6 +1387,17 @@ impl YtDlp {
     pub fn comments(&self, url: &str, limit: usize, cancel: &AtomicBool) -> Result<Vec<Comment>> {
         validate_youtube_url(url)?;
         let limit = limit.clamp(1, 100);
+        self.shared(
+            "comments",
+            &self.engine.comments,
+            &format!("{limit} {url}"),
+            COMMENTS_TTL,
+            Some(cancel),
+            || self.fetch_comments(url, limit, cancel),
+        )
+    }
+
+    fn fetch_comments(&self, url: &str, limit: usize, cancel: &AtomicBool) -> Result<Vec<Comment>> {
         let args: Vec<String> = [
             "--ignore-config",
             "--write-comments",
@@ -1141,14 +1407,21 @@ impl YtDlp {
             "--no-progress",
             "--no-colors",
             "--no-playlist",
+            "--ignore-no-formats-error",
             "--extractor-args",
-            &format!("youtube:comment_sort=top;max_comments={limit}"),
+            &format!("youtube:comment_sort=top;max_comments={limit};{NO_PLAYER_JS}"),
             url,
         ]
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let output = self.run_capture_inner(&args, Duration::from_secs(120), Some(cancel))?;
+        let output = self.run_job(
+            "comments",
+            Priority::Interactive,
+            &args,
+            Duration::from_secs(120),
+            Some(cancel),
+        )?;
         if !output.status_success {
             let stderr = String::from_utf8_lossy(&output.stderr);
             bail!(
@@ -1180,6 +1453,22 @@ impl YtDlp {
 
 fn last_line(text: &str) -> Option<&str> {
     text.lines().rfind(|line| !line.trim().is_empty())
+}
+
+/// The video ID of a canonical watch URL.
+fn url_video_id(url: &str) -> Option<String> {
+    let url = Url::parse(url).ok()?;
+    let id = url.query_pairs().find(|(k, _)| k == "v")?.1.into_owned();
+    is_valid_video_id(&id).then_some(id)
+}
+
+/// Removed when the download ends, however it ends.
+struct ScratchFile(PathBuf);
+
+impl Drop for ScratchFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 pub fn validate_youtube_url(value: &str) -> Result<Url> {
@@ -1535,6 +1824,79 @@ mod lifecycle_tests {
                 &cancel,
             )
             .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Appends its arguments to `log`, then behaves as `then`.
+    fn logging_stub(name: &str, then: &str) -> (std::path::PathBuf, YtDlp) {
+        let dir = std::env::temp_dir().join(format!("veytune-{name}-{}", std::process::id()));
+        let log = dir.join("log");
+        let _ = std::fs::remove_file(&log);
+        stub(name, &format!("echo \"$*\" >> {}\n{then}", log.display()))
+    }
+
+    fn calls(dir: &std::path::Path) -> Vec<String> {
+        let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+        log.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn one_extraction_serves_simultaneous_requests_without_player_js() {
+        let (dir, ytdlp) = logging_stub(
+            "single",
+            r#"sleep 0.3
+echo '{"id":"dQw4w9WgXcQ","title":"T"}'"#,
+        );
+        let url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        let never = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| ytdlp.video_info_with_cancel(url, &never).unwrap());
+            }
+        });
+        ytdlp.video_info_with_cancel(url, &never).unwrap();
+        let calls = calls(&dir);
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].contains("youtube:player_skip=js"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn several_category_pages_come_from_one_process() {
+        let (dir, ytdlp) = logging_stub(
+            "category",
+            r#"echo '{"entries":[{"id":"aaaaaaaaaaa","title":"A"}]}'
+echo '{"entries":[{"id":"aaaaaaaaaaa","title":"A"},{"id":"bbbbbbbbbbb","title":"B"}]}'"#,
+        );
+        assert_eq!(ytdlp.trending(24).unwrap().len(), 2);
+        assert_eq!(ytdlp.music(24).unwrap().len(), 2);
+        assert_eq!(calls(&dir).len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_played_video_is_downloaded_from_its_saved_extraction() {
+        let (dir, ytdlp) = logging_stub("reuse", "echo '[download] 100%'");
+        ytdlp.remember_extraction(
+            "dQw4w9WgXcQ",
+            r#"{"id":"dQw4w9WgXcQ","formats":[]}"#.to_owned(),
+        );
+        let (events, _received) = std::sync::mpsc::channel();
+        ytdlp
+            .download(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                &dir,
+                &DownloadOptions::default(),
+                1,
+                &events,
+                &Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+        let line = calls(&dir).remove(0);
+        let mut words = line.split(' ').skip_while(|w| *w != "--load-info-json");
+        let info = words.nth(1).expect("saved extraction was not used");
+        assert!(!std::path::Path::new(info).exists(), "scratch file left");
+        assert!(!line.contains("watch?v="));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -86,7 +86,7 @@ See [`native/MIGRATION_STATUS.md`](native/MIGRATION_STATUS.md) for the component
 
 ## Install
 
-Runtime dependencies: `yt-dlp` (the `packaging/` builds bring the upstream release, so Deno is not installed), QuickJS (`qjs`, Arch package `quickjs-ng`), `mpv`, `ffmpeg` (recommended for merging streams), plus `curl` (thumbnail fetching) and a system DejaVu font for sidebar icon glyphs.
+Runtime dependencies: `yt-dlp` (the `packaging/` builds bring the upstream release, so Deno is not installed), QuickJS (`qjs`, Arch package `quickjs-ng` 0.12.0 or newer; older builds are very slow), `mpv`, `ffmpeg` (recommended for merging streams), plus `curl` (thumbnail fetching) and a system DejaVu font for sidebar icon glyphs.
 
 ### Arch Linux
 
