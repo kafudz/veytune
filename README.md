@@ -90,7 +90,7 @@ Runtime dependencies: `yt-dlp` (the `packaging/` builds bring the upstream relea
 
 ### Arch Linux
 
-Release package (from the `v0.5.8` tag):
+Release package (from the `v0.5.9` tag):
 
 ```sh
 # copy native/PKGBUILD into a clean directory, then:
