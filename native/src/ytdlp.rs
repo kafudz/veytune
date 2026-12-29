@@ -1,6 +1,7 @@
-use crate::engine::{Extractions, Flight, Gate, Metrics, Playback, Priority, Stat};
+use crate::engine::{Extractions, Flight, Gate, Metrics, Outcome, Playback, Priority, Run, Stat};
 use crate::lifecycle::{collect, drain, kill_group, supervised};
 use crate::model::{Chapter, Comment, DownloadEvent, Video};
+use crate::profile::{Monitor, Usage};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use std::{
@@ -8,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{RecvTimeoutError, Sender},
         Arc,
     },
@@ -54,6 +55,8 @@ struct Engine {
     listings: Flight<Listing>,
     extractions: Extractions,
     metrics: Metrics,
+    /// Download processes alive, extracting or transferring.
+    downloading: AtomicUsize,
 }
 
 impl std::fmt::Debug for Engine {
@@ -71,12 +74,16 @@ impl Default for Engine {
             listings: Flight::default(),
             extractions: Extractions::default(),
             metrics: Metrics::default(),
+            downloading: AtomicUsize::new(0),
         }
     }
 }
 
 /// A channel or list page: its videos and, for a channel, the picture.
 type Listing = (Vec<Video>, Option<String>);
+
+/// Part of the timeout message; also how timeouts are counted.
+const TIMED_OUT: &str = "timed out after";
 
 /// Metadata and comments need no media URLs, so YouTube's JavaScript (the
 /// expensive part) is not run for them.
@@ -457,6 +464,15 @@ impl YtDlp {
         self.engine.metrics.snapshot()
     }
 
+    /// The current figures as text.
+    pub fn diagnostics(&self) -> String {
+        crate::engine::report(
+            self.engine.gate.load(),
+            self.engine.downloading.load(Ordering::Relaxed),
+            &self.stats(),
+        )
+    }
+
     /// One bounded, counted yt-dlp run.
     fn run_job(
         &self,
@@ -474,12 +490,22 @@ impl YtDlp {
             _ if args.iter().any(|a| a == "--flat-playlist") => 10,
             _ => 0,
         };
-        let output = self.run_capture_inner(args, timeout, cancel, nice);
+        let mut usage = Usage::default();
+        let output = self.run_capture_inner(args, timeout, cancel, nice, Some(&mut usage));
+        let outcome = match &output {
+            Ok(out) if out.status_success => Outcome::Ok,
+            _ if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) => Outcome::Cancelled,
+            Err(error) if error.to_string().contains(TIMED_OUT) => Outcome::TimedOut,
+            _ => Outcome::Failed,
+        };
         self.engine.metrics.ran(
             kind,
-            started - queued,
-            started.elapsed(),
-            output.as_ref().is_ok_and(|o| o.status_success),
+            Run {
+                waited: started - queued,
+                busy: started.elapsed(),
+                outcome,
+                usage,
+            },
         );
         output
     }
@@ -503,7 +529,7 @@ impl YtDlp {
 
     /// Run yt-dlp capturing stdout/stderr, killing it after `timeout`.
     fn run_capture(&self, args: &[String], timeout: Duration) -> Result<CapturedOutput> {
-        self.run_capture_inner(args, timeout, None, 0)
+        self.run_capture_inner(args, timeout, None, 0, None)
     }
 
     /// Reader threads drain both pipes concurrently: polling `try_wait`
@@ -516,6 +542,7 @@ impl YtDlp {
         timeout: Duration,
         cancel: Option<&std::sync::atomic::AtomicBool>,
         nice: i32,
+        usage: Option<&mut Usage>,
     ) -> Result<CapturedOutput> {
         let mut command = Command::new(&self.executable);
         set_pdeathsig(&mut command);
@@ -537,6 +564,7 @@ impl YtDlp {
         let err_pipe = drain(child.stderr.take().context("stderr was not piped")?);
 
         let start = Instant::now();
+        let monitor = usage.is_some().then(|| Monitor::start(child.id()));
         let (status, timed_out, cancelled) = loop {
             match child.try_wait().context("could not poll yt-dlp")? {
                 Some(status) => break (status, false, false),
@@ -554,6 +582,10 @@ impl YtDlp {
             }
         };
 
+        if let (Some(usage), Some(monitor)) = (usage, monitor) {
+            *usage = monitor.finish();
+        }
+
         let (stdout, stderr) = if cancelled || timed_out {
             (Vec::new(), Vec::new())
         } else {
@@ -566,10 +598,7 @@ impl YtDlp {
             bail!("yt-dlp operation cancelled");
         }
         if timed_out {
-            bail!(
-                "yt-dlp timed out after {}s (network stall?)",
-                timeout.as_secs()
-            );
+            bail!("yt-dlp {TIMED_OUT} {}s (network stall?)", timeout.as_secs());
         }
         Ok(CapturedOutput {
             status_success: status.success(),
@@ -844,25 +873,35 @@ impl YtDlp {
             bail!("Invalid channel ID");
         }
         let url = format!("https://www.youtube.com/channel/{channel_id}/videos");
-        Ok(self.flat_list(&url, 1)?.1)
+        Ok(self.flat_list(&url, 1, None)?.1)
     }
 
     /// Latest videos from a channel page, via one flat yt-dlp invocation
     /// per channel. Feed refresh calls this sequentially per subscription
     /// and persists results to the cache, so the cost is paid once per
     /// refresh rather than on every view.
-    pub fn channel_videos(&self, channel_id: &str, limit: usize) -> Result<Vec<Video>> {
+    pub fn channel_videos(
+        &self,
+        channel_id: &str,
+        limit: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Video>> {
         if !is_valid_channel_id(channel_id) {
             bail!("Invalid channel ID");
         }
         let limit = limit.clamp(1, 30);
         let url = format!("https://www.youtube.com/channel/{channel_id}/videos");
-        Ok(self.flat_list(&url, limit)?.0)
+        Ok(self.flat_list(&url, limit, cancel)?.0)
     }
 
     /// A channel's Shorts; empty for a channel without that tab.
-    pub fn channel_shorts(&self, channel_id: &str, limit: usize) -> Result<Vec<Video>> {
-        let mut videos = self.optional_tab(channel_id, "shorts", limit)?;
+    pub fn channel_shorts(
+        &self,
+        channel_id: &str,
+        limit: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Video>> {
+        let mut videos = self.optional_tab(channel_id, "shorts", limit, cancel)?;
         for video in &mut videos {
             video.is_short = true;
         }
@@ -870,20 +909,31 @@ impl YtDlp {
     }
 
     /// A channel's live and past streams; empty without that tab.
-    pub fn channel_streams(&self, channel_id: &str, limit: usize) -> Result<Vec<Video>> {
-        let mut videos = self.optional_tab(channel_id, "streams", limit)?;
+    pub fn channel_streams(
+        &self,
+        channel_id: &str,
+        limit: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Video>> {
+        let mut videos = self.optional_tab(channel_id, "streams", limit, cancel)?;
         for video in &mut videos {
             video.is_stream = true;
         }
         Ok(videos)
     }
 
-    fn optional_tab(&self, channel_id: &str, tab: &str, limit: usize) -> Result<Vec<Video>> {
+    fn optional_tab(
+        &self,
+        channel_id: &str,
+        tab: &str,
+        limit: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Video>> {
         if !is_valid_channel_id(channel_id) {
             bail!("Invalid channel ID");
         }
         let url = format!("https://www.youtube.com/channel/{channel_id}/{tab}");
-        match self.flat_list(&url, limit.clamp(1, 30)) {
+        match self.flat_list(&url, limit.clamp(1, 30), cancel) {
             Ok((videos, _)) => Ok(videos),
             Err(error)
                 if error
@@ -897,18 +947,18 @@ impl YtDlp {
     }
 
     /// Flat listing of a YouTube list page, with approximate upload dates.
-    fn flat_list(&self, url: &str, limit: usize) -> Result<Listing> {
+    fn flat_list(&self, url: &str, limit: usize, cancel: Option<&AtomicBool>) -> Result<Listing> {
         self.shared(
             "channel",
             &self.engine.listings,
             &format!("{limit} {url}"),
             TAB_TTL,
-            None,
-            || self.fetch_list(url, limit),
+            cancel,
+            || self.fetch_list(url, limit, cancel),
         )
     }
 
-    fn fetch_list(&self, url: &str, limit: usize) -> Result<Listing> {
+    fn fetch_list(&self, url: &str, limit: usize, cancel: Option<&AtomicBool>) -> Result<Listing> {
         let mut args: Vec<String> = [
             "--ignore-config",
             "--dump-single-json",
@@ -933,7 +983,7 @@ impl YtDlp {
             Priority::Interactive,
             &args,
             CAPTURE_TIMEOUT,
-            None,
+            cancel,
         )?;
         if !output.status_success {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1169,6 +1219,7 @@ impl YtDlp {
             .stderr(Stdio::piped())
             .spawn()
             .context("could not start yt-dlp download")?;
+        let mut recorder = DownloadRecorder::start(&self.engine, child.id(), cancel);
 
         // Drain stderr on a side thread; forward only ERROR lines (genuine
         // failures) so routine chatter does not overwrite the progress line.
@@ -1258,9 +1309,12 @@ impl YtDlp {
                     drop(permit);
                     self.engine.metrics.ran(
                         "download extraction",
-                        extracting - queued,
-                        extracting.elapsed(),
-                        true,
+                        Run {
+                            waited: extracting - queued,
+                            busy: extracting.elapsed(),
+                            outcome: Outcome::Ok,
+                            usage: Usage::default(),
+                        },
                     );
                 }
             }
@@ -1316,6 +1370,7 @@ impl YtDlp {
         if cancel.load(Ordering::Relaxed) {
             bail!("Download cancelled");
         }
+        recorder.succeeded = status.success();
         if !status.success() {
             bail!("yt-dlp download failed with status {status}");
         }
@@ -1460,6 +1515,50 @@ fn url_video_id(url: &str) -> Option<String> {
     let url = Url::parse(url).ok()?;
     let id = url.query_pairs().find(|(k, _)| k == "v")?.1.into_owned();
     is_valid_video_id(&id).then_some(id)
+}
+
+/// Counts a download process and records its cost however it ends.
+struct DownloadRecorder<'a> {
+    engine: &'a Engine,
+    cancel: &'a AtomicBool,
+    started: Instant,
+    monitor: Option<Monitor>,
+    succeeded: bool,
+}
+
+impl<'a> DownloadRecorder<'a> {
+    fn start(engine: &'a Engine, pid: u32, cancel: &'a AtomicBool) -> Self {
+        engine.downloading.fetch_add(1, Ordering::Relaxed);
+        Self {
+            engine,
+            cancel,
+            started: Instant::now(),
+            monitor: Some(Monitor::start(pid)),
+            succeeded: false,
+        }
+    }
+}
+
+impl Drop for DownloadRecorder<'_> {
+    fn drop(&mut self) {
+        self.engine.downloading.fetch_sub(1, Ordering::Relaxed);
+        let outcome = if self.succeeded {
+            Outcome::Ok
+        } else if self.cancel.load(Ordering::Relaxed) {
+            Outcome::Cancelled
+        } else {
+            Outcome::Failed
+        };
+        self.engine.metrics.ran(
+            "download",
+            Run {
+                waited: Duration::ZERO,
+                busy: self.started.elapsed(),
+                outcome,
+                usage: self.monitor.take().map(Monitor::finish).unwrap_or_default(),
+            },
+        );
+    }
 }
 
 /// Removed when the download ends, however it ends.
@@ -1850,7 +1949,7 @@ echo '{"id":"dQw4w9WgXcQ","title":"T"}'"#,
         let url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
         let never = AtomicBool::new(false);
         std::thread::scope(|scope| {
-            for _ in 0..4 {
+            for _ in 0..10 {
                 scope.spawn(|| ytdlp.video_info_with_cancel(url, &never).unwrap());
             }
         });
@@ -1897,6 +1996,119 @@ echo '{"entries":[{"id":"aaaaaaaaaaa","title":"A"},{"id":"bbbbbbbbbbb","title":"
         let info = words.nth(1).expect("saved extraction was not used");
         assert!(!std::path::Path::new(info).exists(), "scratch file left");
         assert!(!line.contains("watch?v="));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The most stubs alive at once, from their "in"/"out" lines.
+    fn most_at_once(dir: &std::path::Path) -> usize {
+        let (mut now, mut most) = (0usize, 0);
+        for line in std::fs::read_to_string(dir.join("seen")).unwrap().lines() {
+            if line == "in" {
+                now += 1;
+                most = most.max(now);
+            } else {
+                now -= 1;
+            }
+        }
+        most
+    }
+
+    fn counting_stub(name: &str) -> (std::path::PathBuf, YtDlp) {
+        let dir = std::env::temp_dir().join(format!("veytune-{name}-{}", std::process::id()));
+        let seen = dir.join("seen");
+        let _ = std::fs::remove_file(&seen);
+        stub(
+            name,
+            &format!(
+                "echo in >> {seen}; sleep 0.05; echo out >> {seen}\necho '{{\"id\":\"dQw4w9WgXcQ\",\"title\":\"T\",\"entries\":[]}}'",
+                seen = seen.display()
+            ),
+        )
+    }
+
+    #[test]
+    fn different_videos_and_a_hundred_subscriptions_stay_bounded() {
+        let (dir, ytdlp) = counting_stub("bounded");
+        let never = AtomicBool::new(false);
+        let limit = ytdlp.engine.gate.limit();
+        std::thread::scope(|scope| {
+            for i in 0..10 {
+                let (ytdlp, never) = (&ytdlp, &never);
+                scope.spawn(move || {
+                    let url = format!("https://www.youtube.com/watch?v=dQw4w9WgX{i:02}");
+                    ytdlp.video_info_with_cancel(&url, never).unwrap();
+                });
+            }
+            for worker in 0..4 {
+                let (ytdlp, never) = (&ytdlp, &never);
+                scope.spawn(move || {
+                    for i in 0..25 {
+                        let id = format!("UC{:022}", worker * 25 + i);
+                        ytdlp.channel_uploads(&id, never).unwrap();
+                    }
+                });
+            }
+        });
+        let most = most_at_once(&dir);
+        assert!(most <= limit, "{most} at once, limit {limit}");
+        assert!(ytdlp.diagnostics().contains("refresh: runs=100"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cancelling_an_extraction_also_stops_its_helpers() {
+        let dir = std::env::temp_dir().join(format!("veytune-helpers-{}", std::process::id()));
+        let pid_file = dir.join("helper");
+        let _ = std::fs::remove_file(&pid_file);
+        let (dir, ytdlp) = stub(
+            "helpers",
+            &format!("sleep 30 &\necho $! > {}\nwait", pid_file.display()),
+        );
+        let cancel = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let call = scope.spawn(|| {
+                ytdlp.video_info_with_cancel("https://www.youtube.com/watch?v=dQw4w9WgXcQ", &cancel)
+            });
+            while std::fs::read_to_string(&pid_file).map_or(true, |s| !s.ends_with('\n')) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(call.join().unwrap().is_err());
+        });
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let stat = format!("/proc/{}/stat", pid.trim());
+        let alive = || std::fs::read_to_string(&stat).is_ok_and(|s| !s.contains(") Z "));
+        for _ in 0..100 {
+            if !alive() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(), "helper survived");
+        assert!(ytdlp.diagnostics().contains("cancelled=1"));
+        assert_eq!(ytdlp.engine.gate.load().running, 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_network_failure_is_reported_and_the_retry_works() {
+        let dir = std::env::temp_dir().join(format!("veytune-retry-{}", std::process::id()));
+        let flag = dir.join("failed-once");
+        let _ = std::fs::remove_file(&flag);
+        let (dir, ytdlp) = stub(
+            "retry",
+            &format!(
+                "if [ ! -e {flag} ]; then : > {flag}; echo 'ERROR: unable to reach' >&2; exit 1; fi\necho '{{\"id\":\"dQw4w9WgXcQ\",\"title\":\"T\"}}'",
+                flag = flag.display()
+            ),
+        );
+        let url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        let never = AtomicBool::new(false);
+        assert!(ytdlp.video_info_with_cancel(url, &never).is_err());
+        assert!(ytdlp.video_info_with_cancel(url, &never).is_ok());
+        assert!(ytdlp
+            .diagnostics()
+            .contains("video info: runs=2 reused=0 failed=1"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

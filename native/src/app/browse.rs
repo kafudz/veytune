@@ -75,42 +75,26 @@ impl VeytuneApp {
                         toggle_sidebar = true;
                     }
                     left.add_space(4.0);
-                    // Logo: the Veytune badge (embedded asset),
-                    // falling back to the red play badge.
-                    if let Some(logo) = &self.header_logo {
-                        let (rect, _) =
-                            left.allocate_exact_size(egui::Vec2::splat(20.0), egui::Sense::hover());
-                        left.painter().image(
-                            logo.id(),
-                            rect,
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
+                    // The logo: red badge, then the wordmark. The wordmark
+                    // is a white shape, darkened on light themes.
+                    let height = 20.0;
+                    let ink = if theme::p().light {
+                        theme::p().text
                     } else {
-                        egui::Frame::default()
-                            .fill(Color32::from_rgb(255, 0, 51))
-                            .inner_margin(egui::Margin::symmetric(6, 3))
-                            .show(&mut left, |ui| {
-                                ui.label(
-                                    RichText::new("▶").color(Color32::WHITE).size(9.0).strong(),
-                                );
-                            });
-                    }
-                    // Two-tone wordmark: "Vey" follows the theme, "tune" is
-                    // the brand red.
-                    let mut wordmark = egui::text::LayoutJob::default();
-                    for (part, color) in [
-                        ("Vey", theme::p().text),
-                        ("tune", Color32::from_rgb(0xE6, 0x19, 0x19)),
+                        Color32::WHITE
+                    };
+                    for (texture, tint) in [
+                        (&self.header_logo, Color32::WHITE),
+                        (&self.header_wordmark, ink),
                     ] {
-                        let format = egui::TextFormat {
-                            font_id: egui::FontId::proportional(12.5),
-                            color,
-                            ..Default::default()
-                        };
-                        wordmark.append(part, 0.0, format);
+                        let Some(texture) = texture else { continue };
+                        let size =
+                            texture.resolution_vec2() * (height / texture.resolution_vec2().y);
+                        let (rect, _) = left.allocate_exact_size(size, egui::Sense::hover());
+                        let whole =
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                        left.painter().image(texture.id(), rect, whole, tint);
                     }
-                    left.label(wordmark);
                 }
                 {
                     // Keep the pill clear of the left logo group (~185px)
@@ -842,6 +826,9 @@ impl VeytuneApp {
         if channel_id.trim().is_empty() {
             return;
         }
+        self.channel_cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.channel_cancel = Default::default();
         self.channel_page = Some((channel_id.clone(), name));
         self.channel_videos.clear();
         self.channel_tab = ChannelTab::Videos;
@@ -864,9 +851,10 @@ impl VeytuneApp {
         let (tx, rx) = mpsc::channel();
         self.channel_receiver = Some(rx);
         let ytdlp = self.ytdlp.clone();
+        let cancel = self.channel_cancel.clone();
         self.workers.spawn(move || {
             let result = ytdlp
-                .channel_videos(&channel_id, 30)
+                .channel_videos(&channel_id, 30, Some(&cancel))
                 .map_err(|e| e.to_string());
             let _ = tx.send((channel_id, result));
         });
@@ -983,11 +971,12 @@ impl VeytuneApp {
         let (sender, receiver) = mpsc::channel();
         self.channel_list_receiver = Some((tab, receiver));
         let ytdlp = self.ytdlp.clone();
+        let cancel = self.channel_cancel.clone();
         self.workers.spawn(move || {
             let result = if tab == ChannelTab::Live {
-                ytdlp.channel_streams(&channel_id, 30)
+                ytdlp.channel_streams(&channel_id, 30, Some(&cancel))
             } else {
-                ytdlp.channel_shorts(&channel_id, 30)
+                ytdlp.channel_shorts(&channel_id, 30, Some(&cancel))
             }
             .map_err(|e| e.to_string());
             let _ = sender.send((channel_id, result));

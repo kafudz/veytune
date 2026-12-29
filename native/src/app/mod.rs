@@ -847,6 +847,8 @@ pub struct VeytuneApp {
     channel_page: Option<(String, String)>,
     channel_videos: Vec<Video>,
     channel_receiver: Option<ChannelReceiver>,
+    /// Set when another channel is opened, to stop the last one's requests.
+    channel_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The channel page's Shorts, fetched when that tab is first opened.
     channel_tab: ChannelTab,
     /// Shorts and streams of the open channel, loaded when first shown.
@@ -924,19 +926,22 @@ pub struct VeytuneApp {
     screenshot_open: bool,
     screenshot_receiver: Option<Receiver<Result<PathBuf, String>>>,
     egui_ctx: egui::Context,
-    /// Header bar emblem (gear/play logo; None falls back to the
-    /// built-in red play badge).
+    /// Header badge and wordmark.
     header_logo: Option<egui::TextureHandle>,
+    header_wordmark: Option<egui::TextureHandle>,
 }
 
-/// Decode+upload the embedded header logo (transparent PNG asset).
-fn load_header_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let img = image::load_from_memory(include_bytes!("../../assets/header-logo.png"))
-        .ok()?
-        .to_rgba8();
+/// Decode and upload an embedded header image. The mipmaps keep it smooth
+/// when drawn much smaller than it is stored.
+fn load_header_image(ctx: &egui::Context, name: &str, png: &[u8]) -> Option<egui::TextureHandle> {
+    let img = image::load_from_memory(png).ok()?.to_rgba8();
     let (w, h) = (img.width() as usize, img.height() as usize);
     let image = egui::ColorImage::from_rgba_unmultiplied([w, h], img.as_raw());
-    Some(ctx.load_texture("header-logo", image, egui::TextureOptions::default()))
+    let options = egui::TextureOptions {
+        mipmap_mode: Some(egui::TextureFilter::Linear),
+        ..egui::TextureOptions::LINEAR
+    };
+    Some(ctx.load_texture(name, image, options))
 }
 
 /// Civil date (`YYYY-MM-DD`) for a count of days since 1970-01-01
@@ -1291,6 +1296,7 @@ impl VeytuneApp {
             channel_page: None,
             channel_videos: Vec::new(),
             channel_receiver: None,
+            channel_cancel: Default::default(),
             channel_tab: ChannelTab::Videos,
             channel_shorts: None,
             channel_live: None,
@@ -1355,7 +1361,16 @@ impl VeytuneApp {
             screenshot_open: false,
             screenshot_receiver: None,
             egui_ctx: cc.egui_ctx.clone(),
-            header_logo: load_header_logo(&cc.egui_ctx),
+            header_logo: load_header_image(
+                &cc.egui_ctx,
+                "header-logo",
+                include_bytes!("../../assets/header-logo.png"),
+            ),
+            header_wordmark: load_header_image(
+                &cc.egui_ctx,
+                "header-wordmark",
+                include_bytes!("../../assets/header-wordmark.png"),
+            ),
         }
     }
 

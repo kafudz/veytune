@@ -702,30 +702,18 @@ impl VeytuneApp {
         });
 
         settings_section(ui, "Performance", |ui| {
-            let stats = self.ytdlp.stats();
-            if stats.is_empty() {
-                ui.label("No yt-dlp work yet in this window.");
-                return;
+            ui.label(
+                RichText::new(self.ytdlp.diagnostics())
+                    .monospace()
+                    .size(11.0),
+            );
+            ui.label(
+                RichText::new("CPU, JavaScript time and memory are sampled, so approximate.")
+                    .color(theme::p().text_muted),
+            );
+            if ui.button("Copy report").clicked() {
+                ui.ctx().copy_text(self.ytdlp.diagnostics());
             }
-            egui::Grid::new("engine-stats")
-                .num_columns(6)
-                .spacing([18.0, 4.0])
-                .show(ui, |ui| {
-                    for head in ["Task", "Runs", "Reused", "Failed", "Average", "Waited"] {
-                        ui.label(RichText::new(head).color(theme::p().text_muted));
-                    }
-                    ui.end_row();
-                    for (task, stat) in stats {
-                        let average = stat.busy.as_secs_f32() / stat.runs.max(1) as f32;
-                        ui.label(task);
-                        ui.label(stat.runs.to_string());
-                        ui.label(stat.shared.to_string());
-                        ui.label(stat.failed.to_string());
-                        ui.label(format!("{average:.1} s"));
-                        ui.label(format!("{:.1} s", stat.waited.as_secs_f32()));
-                        ui.end_row();
-                    }
-                });
         });
 
         settings_section(ui, "Keyboard shortcuts", |ui| {

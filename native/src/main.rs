@@ -11,6 +11,7 @@ mod persist;
 mod player;
 mod playstate;
 mod posts;
+mod profile;
 mod proxy;
 mod storage;
 mod theme;

@@ -1,9 +1,10 @@
-//! Keeps yt-dlp cheap: identical requests share one process, only a few run
-//! at once, background work gives way to playback, and what it all cost is
+//! Keeps yt-dlp cheap: identical requests share one process, only a few
+//! extractions run at once, background work gives way to playback, and what it all cost is
 //! counted.
 
+use crate::profile::Usage;
 use anyhow::{bail, Result};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -16,8 +17,8 @@ const LOADING_HOLD: Duration = Duration::from_secs(30);
 /// URLs last hours.
 const EXTRACTION_TTL: Duration = Duration::from_secs(60 * 60);
 
-/// Who is asking, most urgent first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Who is asking, most urgent first (the order is the queue order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Priority {
     /// Someone is looking at a spinner.
     Interactive,
@@ -50,16 +51,36 @@ fn stop_asked(cancel: Option<&AtomicBool>) -> bool {
 struct GateState {
     interactive: usize,
     background: usize,
-    downloads_waiting: usize,
+    /// Those waiting; the smallest (priority, arrival) goes next.
+    queue: BTreeSet<(Priority, u64)>,
+    arrivals: u64,
     playback: Playback,
     loading_since: Option<Instant>,
 }
 
-/// Bounds how many yt-dlp processes run at once.
+impl GateState {
+    fn loading(&self) -> bool {
+        self.playback == Playback::Loading
+            && self
+                .loading_since
+                .is_some_and(|t| t.elapsed() < LOADING_HOLD)
+    }
+}
+
+/// Bounds how many extractions run at once, of every kind together. A
+/// download counts until its transfer starts; transfers have their own limit.
 pub struct Gate {
     cores: usize,
     state: Mutex<GateState>,
     changed: Condvar,
+}
+
+/// A look at the gate, for diagnostics.
+#[derive(Clone, Copy, Debug)]
+pub struct Load {
+    pub limit: usize,
+    pub running: usize,
+    pub waiting: usize,
 }
 
 pub struct Permit<'a> {
@@ -76,18 +97,37 @@ impl Gate {
         }
     }
 
-    fn background_limit(&self, state: &GateState) -> usize {
-        match state.playback {
-            Playback::Loading
-                if state
-                    .loading_since
-                    .is_some_and(|t| t.elapsed() < LOADING_HOLD) =>
-            {
-                0
-            }
+    pub fn limit(&self) -> usize {
+        if self.cores >= 4 {
+            3
+        } else {
+            2
+        }
+    }
+
+    pub fn load(&self) -> Load {
+        let state = lock(&self.state);
+        Load {
+            limit: self.limit(),
+            running: state.interactive + state.background,
+            waiting: state.queue.len(),
+        }
+    }
+
+    fn admits(&self, state: &GateState, priority: Priority) -> bool {
+        // While a video opens, mpv's own extraction takes one of the places.
+        let used = state.interactive + state.background + usize::from(state.loading());
+        if priority == Priority::Interactive {
+            return used < self.limit();
+        }
+        // Catching up never takes the last place, so a click is not kept
+        // waiting behind it.
+        let most = match state.playback {
+            _ if state.loading() => 0,
             Playback::Idle if self.cores >= 4 => 2,
             _ => 1,
-        }
+        };
+        state.background < most && used < self.limit() - 1
     }
 
     pub fn set_playback(&self, playback: Playback) {
@@ -101,22 +141,17 @@ impl Gate {
 
     /// Wait for a turn; fails if `cancel` is set or the app is closing.
     pub fn acquire(&self, priority: Priority, cancel: Option<&AtomicBool>) -> Result<Permit<'_>> {
-        let interactive = priority == Priority::Interactive;
-        let download = priority == Priority::Download;
         let mut state = lock(&self.state);
-        state.downloads_waiting += usize::from(download);
+        state.arrivals += 1;
+        let ticket = (priority, state.arrivals);
+        state.queue.insert(ticket);
         loop {
             if stop_asked(cancel) {
-                state.downloads_waiting -= usize::from(download);
+                state.queue.remove(&ticket);
+                self.changed.notify_all();
                 bail!("yt-dlp operation cancelled");
             }
-            let free = if interactive {
-                state.interactive < 2
-            } else {
-                state.background < self.background_limit(&state)
-                    && (download || state.downloads_waiting == 0)
-            };
-            if free {
+            if state.queue.first() == Some(&ticket) && self.admits(&state, priority) {
                 break;
             }
             state = self
@@ -125,12 +160,15 @@ impl Gate {
                 .unwrap_or_else(|p| p.into_inner())
                 .0;
         }
-        state.downloads_waiting -= usize::from(download);
+        state.queue.remove(&ticket);
+        let interactive = priority == Priority::Interactive;
         if interactive {
             state.interactive += 1;
         } else {
             state.background += 1;
         }
+        // The next in line may fit as well.
+        self.changed.notify_all();
         Ok(Permit {
             gate: self,
             interactive,
@@ -245,33 +283,64 @@ impl<V: Clone> Flight<V> {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stat {
-    /// Processes started.
+    /// Processes started (cache misses).
     pub runs: u32,
-    /// Requests answered without starting one.
+    /// Requests answered without starting one (cache hits).
     pub shared: u32,
     pub failed: u32,
+    pub timed_out: u32,
+    pub cancelled: u32,
     pub busy: Duration,
     pub waited: Duration,
+    pub cpu: Duration,
+    pub js: Duration,
+    pub peak_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Ok,
+    Failed,
+    TimedOut,
+    Cancelled,
+}
+
+/// One finished process.
+#[derive(Clone, Copy, Debug)]
+pub struct Run {
+    pub waited: Duration,
+    pub busy: Duration,
+    pub outcome: Outcome,
+    pub usage: Usage,
 }
 
 #[derive(Default)]
 pub struct Metrics(Mutex<BTreeMap<&'static str, Stat>>);
 
 impl Metrics {
-    pub fn ran(&self, kind: &'static str, waited: Duration, busy: Duration, ok: bool) {
+    pub fn ran(&self, kind: &'static str, run: Run) {
         if std::env::var_os("VEYTUNE_PERF").is_some() {
             eprintln!(
-                "veytune perf: {kind} waited={}ms ran={}ms ok={ok}",
-                waited.as_millis(),
-                busy.as_millis()
+                "veytune perf: {kind} waited={}ms ran={}ms cpu={}ms js={}ms peak={}MiB {:?}",
+                run.waited.as_millis(),
+                run.busy.as_millis(),
+                run.usage.cpu.as_millis(),
+                run.usage.js.as_millis(),
+                run.usage.peak_bytes >> 20,
+                run.outcome,
             );
         }
         let mut stats = lock(&self.0);
         let stat = stats.entry(kind).or_default();
         stat.runs += 1;
-        stat.failed += u32::from(!ok);
-        stat.busy += busy;
-        stat.waited += waited;
+        stat.failed += u32::from(run.outcome == Outcome::Failed);
+        stat.timed_out += u32::from(run.outcome == Outcome::TimedOut);
+        stat.cancelled += u32::from(run.outcome == Outcome::Cancelled);
+        stat.busy += run.busy;
+        stat.waited += run.waited;
+        stat.cpu += run.usage.cpu;
+        stat.js += run.usage.js;
+        stat.peak_bytes = stat.peak_bytes.max(run.usage.peak_bytes);
     }
 
     pub fn shared(&self, kind: &'static str) {
@@ -281,6 +350,32 @@ impl Metrics {
     pub fn snapshot(&self) -> Vec<(&'static str, Stat)> {
         lock(&self.0).iter().map(|(k, v)| (*k, *v)).collect()
     }
+}
+
+/// The figures as text, for a bug report.
+pub fn report(load: Load, downloads: usize, stats: &[(&'static str, Stat)]) -> String {
+    let mut text = format!(
+        "extractions running {}/{}, waiting {}, download processes {downloads}\n",
+        load.running, load.limit, load.waiting
+    );
+    for (task, s) in stats {
+        let runs = s.runs.max(1);
+        text += &format!(
+            "{task}: runs={} reused={} failed={} timeouts={} cancelled={} \
+             avg={:.1}s waited={:.1}s cpu/run={:.1}s js/run={:.1}s peak={}MiB\n",
+            s.runs,
+            s.shared,
+            s.failed,
+            s.timed_out,
+            s.cancelled,
+            (s.busy / runs).as_secs_f32(),
+            s.waited.as_secs_f32(),
+            (s.cpu / runs).as_secs_f32(),
+            (s.js / runs).as_secs_f32(),
+            s.peak_bytes >> 20,
+        );
+    }
+    text
 }
 
 /// What mpv's yt-dlp run found out about recently played videos.
@@ -376,7 +471,7 @@ mod tests {
         let gate = Gate::new(2);
         let stop = AtomicBool::new(false);
         gate.set_playback(Playback::Loading);
-        assert!(gate.acquire(Priority::Interactive, None).is_ok());
+        drop(gate.acquire(Priority::Interactive, None).unwrap());
         std::thread::scope(|scope| {
             let waiting = scope.spawn(|| gate.acquire(Priority::Background, Some(&stop)).is_ok());
             std::thread::sleep(Duration::from_millis(250));
@@ -387,18 +482,83 @@ mod tests {
     }
 
     #[test]
-    fn limits_follow_cores_and_playback_and_waits_can_be_cancelled() {
+    fn all_kinds_together_never_exceed_the_limit() {
+        for cores in [1, 8] {
+            let gate = Gate::new(cores);
+            let running = AtomicUsize::new(0);
+            let most = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for i in 0..36 {
+                    let (gate, running, most) = (&gate, &running, &most);
+                    scope.spawn(move || {
+                        let priority = [
+                            Priority::Interactive,
+                            Priority::Download,
+                            Priority::Background,
+                        ][i % 3];
+                        if i == 18 {
+                            gate.set_playback(Playback::Playing);
+                        }
+                        let _permit = gate.acquire(priority, None).unwrap();
+                        let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                        most.fetch_max(now, Ordering::SeqCst);
+                        assert!(gate.load().running <= gate.limit());
+                        std::thread::sleep(Duration::from_millis(5));
+                        running.fetch_sub(1, Ordering::SeqCst);
+                    });
+                }
+            });
+            assert!(most.load(Ordering::SeqCst) <= gate.limit());
+            assert_eq!(gate.load().running, 0);
+            assert_eq!(gate.load().waiting, 0);
+        }
+    }
+
+    #[test]
+    fn the_most_urgent_waiter_goes_first_then_by_arrival() {
+        let gate = Gate::new(1);
+        let first = gate.acquire(Priority::Interactive, None).unwrap();
+        let second = gate.acquire(Priority::Interactive, None).unwrap();
+        let order = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for (name, priority) in [
+                ("refresh", Priority::Background),
+                ("download", Priority::Download),
+                ("search 1", Priority::Interactive),
+                ("search 2", Priority::Interactive),
+            ] {
+                let (gate, order) = (&gate, &order);
+                let ahead = gate.load().waiting;
+                scope.spawn(move || {
+                    let _permit = gate.acquire(priority, None).unwrap();
+                    lock(order).push(name);
+                    std::thread::sleep(Duration::from_millis(30));
+                });
+                while gate.load().waiting == ahead {
+                    std::thread::yield_now();
+                }
+            }
+            drop(first);
+            std::thread::sleep(Duration::from_millis(300));
+            drop(second);
+        });
+        assert_eq!(
+            *lock(&order),
+            ["search 1", "search 2", "download", "refresh"]
+        );
+    }
+
+    #[test]
+    fn background_work_leaves_a_place_free_and_waits_can_be_cancelled() {
         let gate = Gate::new(8);
         let cancelled = AtomicBool::new(true);
-        let first = gate.acquire(Priority::Background, None).unwrap();
+        let _first = gate.acquire(Priority::Background, None).unwrap();
         let _second = gate.acquire(Priority::Background, None).unwrap();
         assert!(gate
             .acquire(Priority::Background, Some(&cancelled))
             .is_err());
-        gate.set_playback(Playback::Playing);
-        drop(first);
-        assert!(gate.acquire(Priority::Download, Some(&cancelled)).is_err());
-        assert_eq!(lock(&gate.state).downloads_waiting, 0);
+        assert!(gate.acquire(Priority::Interactive, None).is_ok());
+        assert_eq!(gate.load().waiting, 0);
     }
 
     #[test]
