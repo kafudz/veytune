@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::engine::Playback;
+use std::sync::mpsc::RecvTimeoutError;
 
 impl VeytuneApp {
     fn receive_background_events(&mut self, ctx: &egui::Context) {
@@ -326,50 +327,25 @@ impl VeytuneApp {
             Some(_) => Playback::Playing,
         });
 
-        // Dead-process poll: mpv can die without (or before) its IPC
-        // socket reports, which would otherwise leave a false "playing"
-        // session forever. Feed a real exit into the same bounded
-        // recovery as a disconnect; a clean exit (window closed) stops.
-        if let Some(session) = &mut self.player {
-            match session.child.try_wait() {
-                Ok(Some(status)) => {
-                    // Live streams have no meaningful seek target: never
-                    // "resume" them at a stale position.
-                    if session.live {
-                        self.fail_playback("the live stream ended or was interrupted");
-                    } else if status.success() && session.ended {
-                        self.stop_player();
-                        self.status_message = "Playback ended".to_owned();
-                    } else if status.success() {
-                        self.recover_playback("The video player stopped unexpectedly");
-                    } else {
-                        self.recover_playback(&format!(
-                            "The video player stopped unexpectedly ({status})"
-                        ));
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    self.fail_playback(&format!("Could not check the video player: {error}"));
-                }
+        // Dead-process poll: mpv can die without its IPC socket reporting,
+        // which would leave a false "playing" session forever. The exit is
+        // only judged below, after mpv's last messages were read: they say
+        // why it quit.
+        let exit = match self.player.as_mut().map(|s| s.child.try_wait()) {
+            Some(Ok(status)) => status,
+            Some(Err(error)) => {
+                self.fail_playback(&format!("Could not check the video player: {error}"));
+                None
             }
-        }
+            None => None,
+        };
 
         // Integrated mpv player events.
         if self.player.is_some() {
             let mut drained: Vec<PlayerEvent> = Vec::new();
             let mut disconnected = false;
             if let Some(session) = &self.player {
-                loop {
-                    match session.events.try_recv() {
-                        Ok(event) => drained.push(event),
-                        Err(TryRecvError::Empty) => break,
-                        Err(TryRecvError::Disconnected) => {
-                            disconnected = true;
-                            break;
-                        }
-                    }
-                }
+                disconnected = drain_events(&session.events, exit.is_some(), &mut drained);
             }
             let mut ended = false;
             let mut failure: Option<String> = None;
@@ -499,8 +475,7 @@ impl VeytuneApp {
                         if self.player.as_ref().is_some_and(|s| s.started < s.loads) {
                             continue;
                         }
-                        let cause = self.player.as_mut().and_then(|s| s.extractor_error.take());
-                        failure = Some(cause.unwrap_or(reason));
+                        failure = Some(reason);
                     }
                     PlayerEvent::Extraction(json) => {
                         if let Some(session) = self.player.as_ref().filter(|s| s.loaded) {
@@ -574,8 +549,32 @@ impl VeytuneApp {
                     self.save_player_progress();
                 }
             }
+            // What yt-dlp said beats mpv's "loading failed". A player that
+            // quit or lost its socket may only have left that.
+            if failure.is_some() || exit.is_some() || disconnected {
+                failure = self
+                    .player
+                    .as_mut()
+                    .and_then(|s| s.extractor_error.take())
+                    .or(failure);
+            }
             if let Some(reason) = failure {
                 self.fail_playback(&reason);
+            } else if let Some((status, session)) = exit.zip(self.player.as_ref()) {
+                // Live streams have no meaningful seek target: never
+                // "resume" them at a stale position.
+                if session.live {
+                    self.fail_playback("the live stream ended or was interrupted");
+                } else if status.success() && session.ended {
+                    self.stop_player();
+                    self.status_message = "Playback ended".to_owned();
+                } else if status.success() {
+                    self.recover_playback("The video player stopped unexpectedly");
+                } else {
+                    self.recover_playback(&format!(
+                        "The video player stopped unexpectedly ({status})"
+                    ));
+                }
             } else if interrupted {
                 self.recover_playback("The connection was lost");
             } else if disconnected && self.player.is_some() {
@@ -1050,6 +1049,45 @@ impl eframe::App for VeytuneApp {
 }
 
 /// Whether mpv, having closed its socket, also exits successfully.
+/// Collect what mpv has sent. After it has quit or a load failed, wait a
+/// moment for the rest: mpv can deliver its log lines after the failure
+/// they explain. True once the channel is closed.
+fn drain_events(
+    events: &std::sync::mpsc::Receiver<PlayerEvent>,
+    quit: bool,
+    into: &mut Vec<PlayerEvent>,
+) -> bool {
+    const PATIENCE: std::time::Duration = std::time::Duration::from_millis(500);
+    let mut deadline = quit.then(|| std::time::Instant::now() + PATIENCE);
+    loop {
+        let next = match deadline {
+            Some(deadline) => {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                match events.recv_timeout(left) {
+                    Ok(event) => Some(event),
+                    Err(RecvTimeoutError::Timeout) => return false,
+                    Err(RecvTimeoutError::Disconnected) => None,
+                }
+            }
+            None => match events.try_recv() {
+                Ok(event) => Some(event),
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => None,
+            },
+        };
+        match next {
+            // The reader's last word; nothing follows it.
+            Some(PlayerEvent::Disconnected) | None => return true,
+            Some(event) => {
+                if matches!(event, PlayerEvent::Failed(_)) {
+                    deadline.get_or_insert_with(|| std::time::Instant::now() + PATIENCE);
+                }
+                into.push(event);
+            }
+        }
+    }
+}
+
 fn exited_cleanly(session: &mut PlayerSession) -> bool {
     for _ in 0..50 {
         match session.child.try_wait() {
@@ -1059,4 +1097,37 @@ fn exited_cleanly(session: &mut PlayerSession) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod player_report_tests {
+    use super::*;
+
+    #[test]
+    fn what_follows_a_failure_is_still_read() {
+        let (sender, events) = std::sync::mpsc::channel();
+        sender
+            .send(PlayerEvent::Failed("loading failed".into()))
+            .unwrap();
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            sender
+                .send(PlayerEvent::ExtractorError("ERROR: why".into()))
+                .unwrap();
+            sender.send(PlayerEvent::Disconnected).unwrap();
+        });
+        let mut got = Vec::new();
+        assert!(drain_events(&events, false, &mut got));
+        assert!(matches!(got.last(), Some(PlayerEvent::ExtractorError(_))));
+        late.join().unwrap();
+    }
+
+    #[test]
+    fn a_running_player_is_not_waited_for() {
+        let (sender, events) = std::sync::mpsc::channel();
+        sender.send(PlayerEvent::Loaded).unwrap();
+        let mut got = Vec::new();
+        assert!(!drain_events(&events, false, &mut got));
+        assert_eq!(got.len(), 1);
+    }
 }

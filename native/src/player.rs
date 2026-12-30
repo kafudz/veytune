@@ -153,6 +153,24 @@ fn extraction_request() -> String {
     .to_string()
 }
 
+/// The line of `ytdl_hook`'s log that says why yt-dlp failed. Extraction
+/// errors start with "ERROR:", rejected options with "yt-dlp: error:"; the
+/// hook's summary after them says nothing more.
+fn extractor_error(text: &str) -> Option<String> {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("ERROR") || line.starts_with("yt-dlp: error:"))?;
+    if line.contains("no such option") && line.contains("js-runtimes") {
+        return Some(
+            "yt-dlp is too old for Veytune. Update it (yt-dlp -U) or remove \
+             the old copy in ~/.local/bin"
+                .to_owned(),
+        );
+    }
+    Some(line.chars().take(200).collect())
+}
+
 /// Parse one IPC JSON line into an event. Returns `None` for command
 /// replies (`error`/`request_id` acknowledgements) and unrecognised lines.
 pub fn parse_event_line(line: &str) -> Option<PlayerEvent> {
@@ -169,11 +187,10 @@ pub fn parse_event_line(line: &str) -> Option<PlayerEvent> {
             value: value.get("data")?.clone(),
         }),
         "log-message" => {
-            let text = value.get("text")?.as_str()?.trim();
-            // yt-dlp's own lines start with "ERROR:"; the hook's summary
-            // after them says nothing more.
-            (value.get("prefix")?.as_str()? == "ytdl_hook" && text.starts_with("ERROR"))
-                .then(|| PlayerEvent::ExtractorError(text.chars().take(200).collect()))
+            if value.get("prefix")?.as_str()? != "ytdl_hook" {
+                return None;
+            }
+            extractor_error(value.get("text")?.as_str()?).map(PlayerEvent::ExtractorError)
         }
         "start-file" => Some(PlayerEvent::Started(
             value.get("playlist_entry_id")?.as_u64()?,
@@ -403,7 +420,7 @@ impl X11Embed {
         use anyhow::Context as _;
         use x11rb::connection::Connection as _;
         use x11rb::protocol::xproto::ConnectionExt as _;
-        use x11rb::protocol::xproto::{CreateWindowAux, EventMask, WindowClass};
+        use x11rb::protocol::xproto::{CreateWindowAux, EventMask, Gravity, WindowClass};
 
         let (conn, screen_num) =
             x11rb::connect(None::<&str>).context("no X11 display for embedding")?;
@@ -425,6 +442,10 @@ impl X11Embed {
         // Reuse the parent's colormap (same visual) — simplest correct setup.
         let aux = CreateWindowAux::new()
             .background_pixel(0u32)
+            // Keep the picture across a resize. By default X clears the
+            // whole window to black each time, which blinks until mpv's
+            // next frame.
+            .bit_gravity(Gravity::NORTH_WEST)
             .colormap(attrs.colormap)
             .event_mask(EventMask::EXPOSURE);
         conn.create_window(
@@ -1179,6 +1200,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_rejected_option_is_reported_as_an_old_yt_dlp() {
+        let event = parse_event_line(
+            r#"{"event":"log-message","prefix":"ytdl_hook","level":"error","text":"yt-dlp: error: no such option: --no-js-runtimes \n"}"#,
+        );
+        assert!(matches!(event, Some(PlayerEvent::ExtractorError(t)) if t.contains("too old")));
+        assert_eq!(
+            extractor_error("Usage: yt-dlp [OPTIONS] URL [URL...]"),
+            None
+        );
+        assert_eq!(
+            extractor_error("WARNING: x\nERROR: private video").as_deref(),
+            Some("ERROR: private video")
+        );
+    }
+
+    #[test]
     fn mpvs_extraction_reply_is_passed_on() {
         let reply = r#"{"data":{"status":0,"stdout":"{}"},"request_id":100,"error":"success"}"#;
         assert!(matches!(
@@ -1405,5 +1442,61 @@ mod tests {
             parse_event_line(r#"{"event":"file-loaded"}"#),
             Some(PlayerEvent::Loaded)
         ));
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[ignore = "needs an X server"]
+    fn resizing_the_video_surface_keeps_its_picture() {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::xproto::*;
+        let (conn, screen) = x11rb::connect(None).unwrap();
+        let screen = &conn.setup().roots[screen];
+        let parent = conn.generate_id().unwrap();
+        let values = CreateWindowAux::new();
+        conn.create_window(
+            screen.root_depth,
+            parent,
+            screen.root,
+            0,
+            0,
+            900,
+            600,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            screen.root_visual,
+            &values,
+        )
+        .unwrap();
+        conn.map_window(parent).unwrap().check().unwrap();
+        let mut embed = X11Embed::new(u64::from(parent)).unwrap();
+        embed.sync(Some((0, 0, 320, 180)));
+        let child = embed.child_id();
+        let gc = conn.generate_id().unwrap();
+        conn.create_gc(
+            gc,
+            child,
+            &CreateGCAux::new().foreground(screen.white_pixel),
+        )
+        .unwrap();
+        let whole = Rectangle {
+            x: 0,
+            y: 0,
+            width: 320,
+            height: 180,
+        };
+        conn.poly_fill_rectangle(child, gc, &[whole])
+            .unwrap()
+            .check()
+            .unwrap();
+        embed.sync(Some((0, 0, 400, 220)));
+        // A round trip on the embed's own connection, so the resize is done.
+        embed.conn.get_input_focus().unwrap().reply().unwrap();
+        let pixel = conn
+            .get_image(ImageFormat::Z_PIXMAP, child, 10, 10, 1, 1, u32::MAX)
+            .unwrap()
+            .reply()
+            .unwrap();
+        assert_ne!(pixel.data[..3], [0, 0, 0], "the picture was cleared");
     }
 }
