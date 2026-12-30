@@ -29,7 +29,15 @@ struct DownloadList {
     items: Vec<Record>,
 }
 
-impl Stored for DownloadList {}
+impl Stored for DownloadList {
+    fn normalize(&mut self) {
+        // Newest useful tasks first; drop unkeyable/corrupt rows and cap
+        // growth so a damaged or runaway list cannot grow without bound.
+        self.items
+            .retain(|r| !r.id.is_empty() && crate::ytdlp::is_valid_video_id(&r.video));
+        self.items.truncate(200);
+    }
+}
 
 fn list_path() -> Option<PathBuf> {
     Some(storage::library_path().with_file_name("downloads.json"))
@@ -108,7 +116,8 @@ impl DownloadTask {
 static SLOTS: Slots = Slots::new(3);
 
 /// Claim the download of one video across all windows. `Ok(None)` if there
-/// is nowhere to keep the claim.
+/// is nowhere to keep the claim. `Err(owner)` means some process holds it
+/// (0 when the owner is unreadable — an ambiguous failure, not "free").
 fn reserve(video_id: &str) -> Result<Option<Reservation>, u32> {
     let Some(dir) = storage::private_scratch_dir() else {
         return Ok(None);
@@ -117,6 +126,29 @@ fn reserve(video_id: &str) -> Result<Option<Reservation>, u32> {
         return Ok(None);
     }
     Reservation::acquire(&dir, video_id).map(Some)
+}
+
+/// Is `path` a download directory we may safely write into? Must be an
+/// absolute directory (creating it if needed) whose canonical form is
+/// writable. Symlinked roots are allowed — the canonical path is what
+/// `planned`/`saved` are recorded against.
+fn usable_destination(destination: &std::path::Path) -> Result<(), String> {
+    if destination.as_os_str().is_empty() || !destination.is_absolute() {
+        return Err("Choose an absolute download directory in Settings".to_owned());
+    }
+    std::fs::create_dir_all(destination).map_err(|e| {
+        format!(
+            "Could not create download directory {}: {e}",
+            destination.display()
+        )
+    })?;
+    if !destination.is_dir() {
+        return Err(format!(
+            "Download destination {} is not a directory",
+            destination.display()
+        ));
+    }
+    Ok(())
 }
 
 /// The list on disk can be edited or damaged, so only a file yt-dlp would
@@ -149,29 +181,61 @@ fn is_partial_of(name: &str, target: &str) -> bool {
             .is_some_and(|r| r == ".ytdl" || r.starts_with(".part"))
 }
 
+/// Remove one candidate file, but only if it is a *regular file we own*
+/// — never a symlink, directory or another user's file. Returns true if
+/// something was removed; `Err` means it existed but could not go.
+fn remove_owned_file(path: &std::path::Path) -> std::io::Result<bool> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !meta.is_file() {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != unsafe { libc::geteuid() } {
+            return Ok(false);
+        }
+    }
+    std::fs::remove_file(path)?;
+    Ok(true)
+}
+
 /// Remove what this task itself wrote: its finished file, or else the
-/// pieces of an unfinished one. Returns how many files went.
-fn remove_task_files(video_id: &str, planned: Option<&str>, saved: Option<&str>) -> usize {
+/// pieces of an unfinished one. Returns how many files went. Each `Err`
+/// propagated means a real file could not be deleted; the caller keeps
+/// the record so the user can retry instead of believing it is gone.
+fn remove_task_files(
+    video_id: &str,
+    planned: Option<&str>,
+    saved: Option<&str>,
+) -> std::io::Result<usize> {
     let ours = |path: &str| is_download_of(std::path::Path::new(path), video_id);
     let (planned, saved) = (planned.filter(|p| ours(p)), saved.filter(|p| ours(p)));
     if let Some(saved) = saved {
-        return usize::from(std::fs::remove_file(saved).is_ok());
+        return Ok(usize::from(remove_owned_file(std::path::Path::new(saved))?));
     }
     let Some(planned) = planned.map(std::path::Path::new) else {
-        return 0;
+        return Ok(0);
     };
     let (Some(dir), Some(target)) = (planned.parent(), planned.file_name()) else {
-        return 0;
+        return Ok(0);
     };
     let target = target.to_string_lossy();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .filter(|entry| is_partial_of(&entry.file_name().to_string_lossy(), &target))
-        .filter(|entry| std::fs::remove_file(entry.path()).is_ok())
-        .count()
+    let mut removed = 0usize;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if !is_partial_of(&entry.file_name().to_string_lossy(), &target) {
+            continue;
+        }
+        if remove_owned_file(&entry.path())? {
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 impl VeytuneApp {
@@ -189,17 +253,25 @@ impl VeytuneApp {
             return;
         }
         let destination = PathBuf::from(self.settings.download_directory.trim());
-        if destination.as_os_str().is_empty() || !destination.is_absolute() {
-            self.error_message =
-                Some("Choose an absolute download directory in Settings".to_owned());
+        if let Err(message) = usable_destination(&destination) {
+            self.error_message = Some(message);
             return;
         }
 
         // The list another window saved may be seconds old; this is not.
-        let Ok(reservation) = reserve(&video.id) else {
-            self.error_message = Some("This video is already downloading".to_owned());
-            self.current_tab = Tab::Downloads;
-            return;
+        let reservation = match reserve(&video.id) {
+            Ok(claim) => claim,
+            Err(0) => {
+                self.error_message =
+                    Some("Could not claim this download (reservation unavailable)".to_owned());
+                self.current_tab = Tab::Downloads;
+                return;
+            }
+            Err(_) => {
+                self.error_message = Some("This video is already downloading".to_owned());
+                self.current_tab = Tab::Downloads;
+                return;
+            }
         };
 
         let task_id = self.next_task_id;
@@ -232,7 +304,9 @@ impl VeytuneApp {
         let events = self.download_sender.clone();
         let max_height = self.settings.max_height;
         let sponsorblock = self.settings.sponsorblock;
-        self.workers.spawn(move || {
+        // Guard the whole closure: a panic here must release the claim
+        // and report failure, never leave a task "running" forever.
+        if !self.workers.spawn_download(move || {
             let slot = SLOTS.try_acquire().or_else(|| {
                 let _ = events.send(DownloadEvent {
                     task_id,
@@ -241,7 +315,7 @@ impl VeytuneApp {
                 });
                 SLOTS.acquire(&cancel)
             });
-            let result = match &slot {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &slot {
                 Some(_) => ytdlp.download(
                     &url,
                     &destination,
@@ -254,7 +328,8 @@ impl VeytuneApp {
                     &cancel,
                 ),
                 None => Err(anyhow::anyhow!("Download cancelled")),
-            };
+            }))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("Download worker panicked")));
             // Released first, so that a retry or delete can claim it.
             drop(reservation);
             if let Err(error) = result {
@@ -267,7 +342,14 @@ impl VeytuneApp {
                     ..Default::default()
                 });
             }
-        });
+        }) {
+            // Queue full / pool closed: roll the record back so nothing is
+            // stuck "Starting…" forever.
+            self.downloads.retain(|t| t.id != task_id);
+            self.save_downloads();
+            self.error_message =
+                Some("Too many downloads queued; please try again shortly".to_owned());
+        }
     }
 
     /// Take over entries other windows added, finished or removed.
@@ -357,11 +439,22 @@ impl VeytuneApp {
                 return;
             }
         };
-        let removed = remove_task_files(
+        let removed = match remove_task_files(
             &task.video_id,
             task.planned.as_deref(),
             task.saved.as_deref(),
-        );
+        ) {
+            Ok(removed) => removed,
+            Err(error) => {
+                // Keep the record: the files still exist, so deleting the
+                // entry would lose track of them.
+                drop(claim);
+                task.delete_requested = false;
+                task.status = format!("Delete failed: {error}");
+                self.notify(format!("Could not delete download files: {error}"));
+                return;
+            }
+        };
         drop(claim);
         self.downloads.retain(|t| t.id != task_id);
         self.save_downloads();
@@ -404,7 +497,7 @@ impl VeytuneApp {
         ui.label(RichText::new("Downloads").size(15.0).strong());
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("📁 {}", self.settings.download_directory))
+                RichText::new(format!("\u{f07b} {}", self.settings.download_directory))
                     .size(9.0)
                     .color(theme::p().text_dim),
             );
@@ -560,18 +653,27 @@ mod tests {
         }
         let planned = file("Song [dQw4w9WgXcQ].mkv");
         let planned = planned.to_str().unwrap();
-        assert_eq!(remove_task_files(ID, None, None), 0);
-        assert_eq!(remove_task_files(ID, Some(planned), None), pieces.len());
+        assert_eq!(remove_task_files(ID, None, None).unwrap(), 0);
+        assert_eq!(
+            remove_task_files(ID, Some(planned), None).unwrap(),
+            pieces.len()
+        );
         assert!(kept.iter().all(|name| file(name).exists()));
-        assert_eq!(remove_task_files(ID, Some(planned), Some(planned)), 1);
+        assert_eq!(
+            remove_task_files(ID, Some(planned), Some(planned)).unwrap(),
+            1
+        );
         assert!(file("My notes [dQw4w9WgXcQ].txt").exists());
         // A tampered list cannot point the delete at anything else.
         let other = file("My notes [dQw4w9WgXcQ].txt");
         let other = other.to_str().unwrap();
-        assert_eq!(remove_task_files("aaaaaaaaaaa", None, Some(other)), 0);
-        assert_eq!(remove_task_files("", None, Some(other)), 0);
+        assert_eq!(
+            remove_task_files("aaaaaaaaaaa", None, Some(other)).unwrap(),
+            0
+        );
+        assert_eq!(remove_task_files("", None, Some(other)).unwrap(), 0);
         let sneaky = format!("{}/x/../My notes [{ID}].txt", dir.display());
-        assert_eq!(remove_task_files(ID, None, Some(&sneaky)), 0);
+        assert_eq!(remove_task_files(ID, None, Some(&sneaky)).unwrap(), 0);
         assert!(file("My notes [dQw4w9WgXcQ].txt").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }

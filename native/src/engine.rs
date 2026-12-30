@@ -190,7 +190,10 @@ impl Drop for Permit<'_> {
 
 enum Entry<V> {
     Running,
-    Ready(Instant, V),
+    /// `(stored-at, insertion sequence, value)`. The sequence breaks
+    /// ties when several entries share an `Instant` (coarse clocks),
+    /// so "oldest" is always well-defined and the cap is exact.
+    Ready(Instant, u64, V),
 }
 
 /// Single-flight cache: callers asking for the same key while it is being
@@ -198,6 +201,7 @@ enum Entry<V> {
 pub struct Flight<V> {
     entries: Mutex<HashMap<String, Entry<V>>>,
     changed: Condvar,
+    next_seq: Mutex<u64>,
 }
 
 impl<V> Default for Flight<V> {
@@ -205,6 +209,7 @@ impl<V> Default for Flight<V> {
         Self {
             entries: Mutex::new(HashMap::new()),
             changed: Condvar::new(),
+            next_seq: Mutex::new(0),
         }
     }
 }
@@ -241,7 +246,7 @@ impl<V: Clone> Flight<V> {
         let mut entries = lock(&self.entries);
         loop {
             match entries.get(key) {
-                Some(Entry::Ready(at, value)) if *at >= arrived || at.elapsed() < ttl => {
+                Some(Entry::Ready(at, _, value)) if *at >= arrived || at.elapsed() < ttl => {
                     return Ok((value.clone(), true));
                 }
                 Some(Entry::Running) => {
@@ -263,18 +268,38 @@ impl<V: Clone> Flight<V> {
         let running = Running { flight: self, key };
         let value = fetch()?;
         let mut entries = lock(&self.entries);
-        while entries.len() > Self::CAPACITY {
+        // Hard capacity: evict the oldest *stored* entries (by sequence,
+        // never by wall-clock guesswork) until the cache fits. *Running*
+        // entries are never evicted; if everything is running, this
+        // entry is simply not retained as Ready (callers still get it).
+        let seq = {
+            let mut next = lock(&self.next_seq);
+            let seq = *next;
+            *next = next.wrapping_add(1);
+            seq
+        };
+        entries.insert(
+            key.to_owned(),
+            Entry::Ready(Instant::now(), seq, value.clone()),
+        );
+        loop {
+            let ready = entries
+                .values()
+                .filter(|entry| matches!(entry, Entry::Ready(..)))
+                .count();
+            if ready <= Self::CAPACITY {
+                break;
+            }
             let oldest = entries
                 .iter()
                 .filter_map(|(k, e)| match e {
-                    Entry::Ready(at, _) => Some((*at, k.clone())),
+                    Entry::Ready(_, seq, _) => Some((*seq, k.clone())),
                     Entry::Running => None,
                 })
                 .min();
             let Some((_, oldest)) = oldest else { break };
             entries.remove(&oldest);
         }
-        entries.insert(key.to_owned(), Entry::Ready(Instant::now(), value.clone()));
         drop(entries);
         drop(running);
         Ok((value, false))
@@ -452,6 +477,29 @@ mod tests {
             }
         });
         assert_eq!(fetches.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn flight_capacity_is_exact_even_with_coarse_clocks() {
+        // Fill past capacity back-to-back (same `Instant` on coarse clocks
+        // such as this host's): exactly CAPACITY entries may be retained.
+        let flight = Flight::<u32>::default();
+        let long = Duration::from_secs(600);
+        for i in 0..80u32 {
+            let key = format!("k{i}");
+            flight.get(&key, long, None, || Ok(i)).unwrap();
+        }
+        let stored = flight
+            .entries
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|e| matches!(e, Entry::Ready(..)))
+            .count();
+        assert_eq!(stored, Flight::<u32>::CAPACITY);
+        // The newest entries survive; the oldest are gone.
+        assert_eq!(flight.get("k79", long, None, || Ok(0)).unwrap(), (79, true));
+        assert_eq!(flight.get("k0", long, None, || Ok(0)).unwrap(), (0, false));
     }
 
     #[test]

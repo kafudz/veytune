@@ -1223,7 +1223,10 @@ impl YtDlp {
 
         // Drain stderr on a side thread; forward only ERROR lines (genuine
         // failures) so routine chatter does not overwrite the progress line.
+        // Keep the last error so a failed exit still explains *why* (disk
+        // full, permissions, network) instead of a bare status code.
         let err_events = events.clone();
+        let (err_last_tx, err_last_rx) = std::sync::mpsc::channel::<String>();
         let mut err_pipe = child
             .stderr
             .take()
@@ -1233,11 +1236,13 @@ impl YtDlp {
             // Bytes, not `read_line`: a title that is not UTF-8 must not
             // stop the draining and leave yt-dlp blocked on a full pipe.
             let mut line = Vec::new();
+            let mut last_error: Option<String> = None;
             while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
                 let text = String::from_utf8_lossy(&line);
                 let trimmed = text.trim();
                 if trimmed.starts_with("ERROR") || trimmed.starts_with("error") {
                     let bounded: String = trimmed.chars().take(240).collect();
+                    last_error = Some(bounded.clone());
                     let _ = err_events.send(DownloadEvent {
                         task_id,
                         progress: None,
@@ -1246,6 +1251,9 @@ impl YtDlp {
                     });
                 }
                 line.clear();
+            }
+            if let Some(last) = last_error {
+                let _ = err_last_tx.send(last);
             }
         });
 
@@ -1363,6 +1371,7 @@ impl YtDlp {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        let last_stderr_error = err_last_rx.try_recv().ok();
         report_files(record.as_deref(), task_id, events);
         if let Some(record) = &record {
             let _ = std::fs::remove_file(record);
@@ -1372,7 +1381,10 @@ impl YtDlp {
         }
         recorder.succeeded = status.success();
         if !status.success() {
-            bail!("yt-dlp download failed with status {status}");
+            match last_stderr_error {
+                Some(detail) => bail!("{detail}"),
+                None => bail!("yt-dlp download failed with status {status}"),
+            }
         }
 
         let _ = events.send(DownloadEvent {

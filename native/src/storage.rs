@@ -50,6 +50,15 @@ pub struct Settings {
     /// Colours of the "custom" theme.
     #[serde(default)]
     pub custom_colors: crate::theme::CustomColors,
+    /// Maximum number of background worker threads (interactive,
+    /// downloads and background queues share this pool). Clamped
+    /// to 1..=16; takes effect at restart.
+    #[serde(default = "default_worker_threads")]
+    pub worker_threads: usize,
+}
+
+fn default_worker_threads() -> usize {
+    6
 }
 
 fn default_max_height() -> u32 {
@@ -75,6 +84,7 @@ impl Default for Settings {
             autoplay: true,
             theme: default_theme(),
             custom_colors: Default::default(),
+            worker_threads: default_worker_threads(),
         }
     }
 }
@@ -804,6 +814,25 @@ impl Stored for LibraryState {
             videos.sort_by_key(|v| std::cmp::Reverse(v.published.unwrap_or(0)));
             videos.truncate(50);
         }
+        // Bound the cache map itself so long-subscribed libraries cannot
+        // grow it without limit; newest channels (by first video) stay.
+        while self.feed_cache.len() > 200 {
+            let oldest = self
+                .feed_cache
+                .iter()
+                .map(|(id, videos)| {
+                    let newest = videos
+                        .iter()
+                        .map(|v| v.published.unwrap_or(0))
+                        .max()
+                        .unwrap_or(0);
+                    (newest, id.clone())
+                })
+                .min();
+            let Some((_, drop_id)) = oldest else { break };
+            self.feed_cache.remove(&drop_id);
+        }
+        self.feed_cache.retain(|_, videos| !videos.is_empty());
     }
 }
 

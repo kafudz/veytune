@@ -465,7 +465,7 @@ impl VeytuneApp {
 
         settings_section(ui, "Download directory", |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("📁").size(20.0));
+                ui.label(RichText::new("\u{f07b}").size(20.0));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.download_directory_edit)
                         .desired_width((ui.available_width() - 130.0).max(160.0)),
@@ -713,6 +713,30 @@ impl VeytuneApp {
             );
             if ui.button("Copy report").clicked() {
                 ui.ctx().copy_text(self.ytdlp.diagnostics());
+            }
+            let (iq, dq, bq, active, panics, submitted, rejected) = self.workers.stats();
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!(
+                    "Workers: {active} running; queues interactive {iq}, downloads {dq}, background {bq}; submitted {submitted}, rejected {rejected}, panicked {panics}"
+                ))
+                .size(9.0)
+                .color(theme::p().text_muted),
+            );
+            let (mut threads, mut changed) = (self.settings.worker_threads, false);
+            ui.horizontal(|ui| {
+                ui.label("Background worker threads:");
+                changed |= ui
+                    .add(egui::DragValue::new(&mut threads).range(1..=16))
+                    .changed();
+            });
+            if changed {
+                self.settings.worker_threads = threads.clamp(1, 16);
+                if let Err(error) = storage::save_settings(&self.settings) {
+                    self.error_message = Some(error.to_string());
+                } else {
+                    self.notify("Worker thread count saved; restart Veytune to apply".to_owned());
+                }
             }
         });
 

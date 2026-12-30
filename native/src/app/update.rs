@@ -326,6 +326,35 @@ impl VeytuneApp {
             Some(_) => Playback::Playing,
         });
 
+        // Dead-process poll: mpv can die without (or before) its IPC
+        // socket reports, which would otherwise leave a false "playing"
+        // session forever. Feed a real exit into the same bounded
+        // recovery as a disconnect; a clean exit (window closed) stops.
+        if let Some(session) = &mut self.player {
+            match session.child.try_wait() {
+                Ok(Some(status)) => {
+                    // Live streams have no meaningful seek target: never
+                    // "resume" them at a stale position.
+                    if session.live {
+                        self.fail_playback("the live stream ended or was interrupted");
+                    } else if status.success() && session.ended {
+                        self.stop_player();
+                        self.status_message = "Playback ended".to_owned();
+                    } else if status.success() {
+                        self.recover_playback("The video player stopped unexpectedly");
+                    } else {
+                        self.recover_playback(&format!(
+                            "The video player stopped unexpectedly ({status})"
+                        ));
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.fail_playback(&format!("Could not check the video player: {error}"));
+                }
+            }
+        }
+
         // Integrated mpv player events.
         if self.player.is_some() {
             let mut drained: Vec<PlayerEvent> = Vec::new();

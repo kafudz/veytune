@@ -22,6 +22,9 @@ variables:
   CARGO_TERM_COLOR: always
   # Inside the project dir so the registry can be cached by GitLab.
   CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
+  # Pinned to rust-version (MSRV) in native/Cargo.toml; bump both together.
+  RUST_VERSION: "1.95"
+  RUSTUP_TOOLCHAIN: "1.95"
 
 # Cache the crates registry and incremental build outputs, keyed on the
 # lockfile so dependency changes invalidate the cache.
@@ -56,7 +59,15 @@ test:
   interruptible: true
   script:
     - *native_deps
-    - cd native && cargo test
+    - cd native && cargo test --locked
+
+audit:
+  stage: test
+  image: rust:1-bookworm
+  interruptible: true
+  script:
+    - cd native && cargo install cargo-audit --locked
+    - cd native && cargo audit
 
 clippy:
   stage: test
@@ -76,10 +87,12 @@ build:release:
   script:
     - *native_deps
     - cd native && cargo build --release --locked
+    - cd native/target/release && sha256sum veytune > veytune.sha256
   artifacts:
     name: "veytune-$CI_COMMIT_REF_SLUG-$CI_COMMIT_SHORT_SHA"
     paths:
       - native/target/release/veytune
+      - native/target/release/veytune.sha256
     expire_in: 1 week
 
 # Upload the tagged binary to the generic package registry:

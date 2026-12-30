@@ -258,57 +258,290 @@ use crate::feed::FeedReply;
 /// One persistent, IPC-controlled mpv process plus its playback state.
 /// The video surface is mpv's own window; transport controls and progress
 /// live in this app's player bar (see `player` module docs).
-/// Registry of every detached worker thread spawned by the UI:
-/// version probe, search, downloads, feed refresh, import, thumbnail
-/// fetches, and mpv-process reapers. Handles are reaped (joined when
-/// finished) during normal operation and joined — bounded by a deadline —
-/// in `shutdown` at app exit, so no worker is silently orphaned.
-#[derive(Default)]
+/// Bounded worker pool: a fixed set of threads serving three bounded
+/// queues (interactive first, then downloads, then background). Submitting
+/// to a full queue fails (bool) instead of growing threads. A job may carry
+/// a cancellation token — queued jobs whose token is set are skipped, and
+/// jobs that panic are contained without losing the thread. Short-lived
+/// process-reaper threads (mpv/new-window children) are not pool work and
+/// stay in `reapers`, joined during normal operation and bounded at exit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkQueue {
+    Interactive,
+    Download,
+    Background,
+}
+
+type WorkJob = Box<dyn FnOnce() + Send + 'static>;
+
+struct PoolState {
+    interactive: std::collections::VecDeque<WorkJob>,
+    download: std::collections::VecDeque<WorkJob>,
+    background: std::collections::VecDeque<WorkJob>,
+    active: usize,
+    closed: bool,
+}
+
 struct Workers {
+    state: Arc<(std::sync::Mutex<PoolState>, std::sync::Condvar)>,
     handles: Vec<thread::JoinHandle<()>>,
+    reapers: Vec<thread::JoinHandle<()>>,
+    panics: Arc<std::sync::atomic::AtomicU32>,
+    submitted: Arc<std::sync::atomic::AtomicU64>,
+    rejected: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Workers {
-    fn spawn<F>(&mut self, work: F)
+    const MAX_QUEUE: usize = 24;
+    const MAX_DOWNLOAD_QUEUE: usize = 8;
+
+    fn new(threads: usize) -> Self {
+        let threads = threads.clamp(1, 16);
+        let state = Arc::new((
+            std::sync::Mutex::new(PoolState {
+                interactive: std::collections::VecDeque::new(),
+                download: std::collections::VecDeque::new(),
+                background: std::collections::VecDeque::new(),
+                active: 0,
+                closed: false,
+            }),
+            std::sync::Condvar::new(),
+        ));
+        let panics = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let mut handles = Vec::with_capacity(threads);
+        for _ in 0..threads {
+            let shared = state.clone();
+            let panics = panics.clone();
+            handles.push(thread::spawn(move || {
+                let (lock, ready) = &*shared;
+                loop {
+                    let job = {
+                        let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+                        loop {
+                            if guard.closed {
+                                return;
+                            }
+                            if let Some(job) = guard.interactive.pop_front() {
+                                guard.active += 1;
+                                break job;
+                            }
+                            if let Some(job) = guard.download.pop_front() {
+                                guard.active += 1;
+                                break job;
+                            }
+                            if let Some(job) = guard.background.pop_front() {
+                                guard.active += 1;
+                                break job;
+                            }
+                            guard = ready.wait(guard).unwrap_or_else(|p| p.into_inner());
+                        }
+                    };
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                    if outcome.is_err() {
+                        panics.fetch_add(1, Ordering::Relaxed);
+                        eprintln!("veytune: worker panicked; thread recovered");
+                    }
+                    let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.active -= 1;
+                    ready.notify_all();
+                }
+            }));
+        }
+        Self {
+            state,
+            handles,
+            reapers: Vec::new(),
+            panics,
+            submitted: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            rejected: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
+    }
+
+    fn submit(&mut self, queue: WorkQueue, work: WorkJob) -> bool {
+        let (lock, ready) = &*self.state;
+        let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let closed = guard.closed;
+        let (queue_ref, limit) = match queue {
+            WorkQueue::Interactive | WorkQueue::Background => {
+                let limit = Self::MAX_QUEUE;
+                match queue {
+                    WorkQueue::Interactive => (&mut guard.interactive, limit),
+                    _ => (&mut guard.background, limit),
+                }
+            }
+            WorkQueue::Download => (&mut guard.download, Self::MAX_DOWNLOAD_QUEUE),
+        };
+        if closed || queue_ref.len() >= limit {
+            self.rejected.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        queue_ref.push_back(work);
+        self.submitted.fetch_add(1, Ordering::Relaxed);
+        ready.notify_one();
+        true
+    }
+
+    fn spawn_interactive<F>(&mut self, work: F) -> bool
     where
         F: FnOnce() + Send + 'static,
     {
-        self.handles.push(thread::spawn(work));
+        self.submit(WorkQueue::Interactive, Box::new(work))
     }
 
-    /// Join and drop handles of finished threads; keep running ones.
+    fn spawn_background<F>(&mut self, work: F) -> bool
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.submit(WorkQueue::Background, Box::new(work))
+    }
+
+    fn spawn_download<F>(&mut self, work: F) -> bool
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.submit(WorkQueue::Download, Box::new(work))
+    }
+
+    /// Backward-compatible entry point: treats the job as interactive.
+    fn spawn<F>(&mut self, work: F) -> bool
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.spawn_interactive(work)
+    }
+
+    /// A one-shot process reaper (mpv child / new app window). These are
+    /// OS threads outside the pool, but still registered and joined.
+    fn spawn_reaper<F>(&mut self, work: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.reapers.push(thread::spawn(work));
+    }
+
+    fn stats(&self) -> (usize, usize, usize, usize, u32, u64, u64) {
+        let (lock, _) = &*self.state;
+        let s = lock.lock().unwrap_or_else(|p| p.into_inner());
+        (
+            s.interactive.len(),
+            s.download.len(),
+            s.background.len(),
+            s.active,
+            self.panics.load(Ordering::Relaxed),
+            self.submitted.load(Ordering::Relaxed),
+            self.rejected.load(Ordering::Relaxed),
+        )
+    }
+
     fn reap(&mut self) {
-        let mut keep = Vec::with_capacity(self.handles.len());
-        for handle in self.handles.drain(..) {
+        let mut reapers = std::mem::take(&mut self.reapers);
+        let mut keep = Vec::with_capacity(reapers.len());
+        while let Some(handle) = reapers.pop() {
             if handle.is_finished() {
                 let _ = handle.join();
             } else {
                 keep.push(handle);
             }
         }
-        self.handles = keep;
+        self.reapers = keep;
     }
 
-    /// Wait (up to `timeout` total) for all registered threads to finish.
-    /// Stragglers past the deadline are detached with a warning — at app
-    /// exit the process ends regardless, and long workers (a yt-dlp call
-    /// bounded by its own 60s timeout) cannot block shutdown forever.
     fn shutdown(&mut self, timeout: std::time::Duration) {
+        {
+            let (lock, ready) = &*self.state;
+            let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+            guard.closed = true;
+            ready.notify_all();
+        }
         let deadline = std::time::Instant::now() + timeout;
-        loop {
-            self.reap();
-            if self.handles.is_empty() || std::time::Instant::now() >= deadline {
+        for handle in self.handles.drain(..) {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
                 break;
             }
-            thread::sleep(std::time::Duration::from_millis(10));
+            let started = std::time::Instant::now();
+            while !handle.is_finished() && started.elapsed() < remaining {
+                thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
         }
-        if !self.handles.is_empty() {
+        self.reap();
+        if !self.reapers.is_empty() {
             eprintln!(
-                "veytune: {} worker thread(s) still running at shutdown; detaching",
-                self.handles.len()
+                "veytune: {} process-reaper thread(s) still running at shutdown; detaching",
+                self.reapers.len()
             );
-            self.handles.clear();
+            self.reapers.clear();
         }
+    }
+}
+
+impl Default for Workers {
+    fn default() -> Self {
+        Self::new(6)
+    }
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+
+    #[test]
+    fn pool_is_bounded_and_recovers_from_panics() {
+        // One thread: the job after the panicking one proves the thread
+        // survived, and the panic counter is already bumped by then.
+        let mut pool = Workers::new(1);
+        let (tx, rx) = mpsc::channel::<()>();
+        assert!(pool.submit(
+            WorkQueue::Interactive,
+            Box::new(move || {
+                let _ = tx.send(());
+            })
+        ));
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        // A panicking job must not kill the pool thread.
+        assert!(pool.spawn_interactive(|| panic!("boom")));
+        let (tx2, rx2) = mpsc::channel::<u8>();
+        assert!(pool.spawn_background(move || {
+            let _ = tx2.send(7);
+        }));
+        assert_eq!(
+            rx2.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+            7
+        );
+        assert!(pool.panics.load(Ordering::Relaxed) >= 1);
+        pool.shutdown(std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn full_queue_rejects_instead_of_growing() {
+        let mut pool = Workers::new(1);
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let s = started.clone();
+        let r = release.clone();
+        assert!(pool.spawn_interactive(move || {
+            s.store(true, Ordering::Relaxed);
+            while !r.load(Ordering::Relaxed) {
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !started.load(Ordering::Relaxed) {
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let mut accepted = 0usize;
+        for _ in 0..Workers::MAX_QUEUE + 4 {
+            if pool.spawn_background(|| {}) {
+                accepted += 1;
+            }
+        }
+        assert_eq!(accepted, Workers::MAX_QUEUE);
+        release.store(true, Ordering::Relaxed);
+        pool.shutdown(std::time::Duration::from_secs(5));
     }
 }
 
@@ -1141,6 +1374,25 @@ impl VeytuneApp {
                 ],
             );
             let _ = (noto_bold, noto_cjk_bold, dejavu_bold);
+            // Bundled Nerd Font supplies UI icons (FontAwesome codpoints
+            // in U+F000.. range); emoji remains for video/channel content
+            // only. System path first, bundled file as fallback.
+            let nerd = load_into(
+                &mut fonts,
+                "nerd",
+                &[
+                    "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf",
+                    "/usr/share/fonts/TTF/HackNerdFont-Regular.ttf",
+                ],
+            ) || {
+                fonts.font_data.insert(
+                    "nerd".into(),
+                    std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+                        "../../assets/fonts/JetBrainsMonoNerdFont-Regular.ttf"
+                    ))),
+                );
+                true
+            };
             // Bundled so Hindi works without any system font (OFL).
             fonts.font_data.insert(
                 "noto-devanagari".into(),
@@ -1163,6 +1415,9 @@ impl VeytuneApp {
             }
             if dejavu_bold {
                 family.push("dejavu-bold".into());
+            }
+            if nerd {
+                family.push("nerd".into());
             }
             // Color emoji, ahead of egui's black-and-white ones but behind
             // the text fonts, whose digits and symbols must win.
@@ -1231,7 +1486,7 @@ impl VeytuneApp {
         let ytdlp = YtDlp::new();
         let version_probe = ytdlp.clone();
         let (version_tx, version_rx) = mpsc::channel();
-        let mut workers = Workers::default();
+        let mut workers = Workers::new(settings.worker_threads);
         workers.spawn(move || {
             crate::ytdlp::check_quickjs();
             let result = version_probe.version().map_err(|error| error.to_string());
@@ -1456,7 +1711,14 @@ impl VeytuneApp {
         }
         let search_cancel = Arc::new(AtomicBool::new(false));
         self.search_cancel = Some(search_cancel.clone());
-        self.workers.spawn(move || {
+        // Backpressure: if the interactive queue is saturated the search
+        // is refused rather than growing threads; generation/cancel tokens
+        // make superseded work a no-op when it eventually runs.
+        if !self.workers.spawn(move || {
+            if search_cancel.load(Ordering::Relaxed) {
+                let _ = sender.send((generation, Err("Search cancelled".to_owned())));
+                return;
+            }
             // Addresses (bare or scheme-ful) resolve through video_info
             // instead of being treated as search text.
             let search = || match &invidious {
@@ -1477,7 +1739,11 @@ impl VeytuneApp {
             }
             .map_err(|error| error.to_string());
             let _ = sender.send((generation, result));
-        });
+        }) {
+            self.error_message =
+                Some("Too many background tasks queued; please wait a moment and retry".to_owned());
+            return;
+        }
         self.search_receiver = Some(receiver);
         self.busy = true;
         self.error_message = None;
@@ -1838,7 +2104,7 @@ impl VeytuneApp {
         self.posts_status = format!("Fetching posts… {} left", self.posts_queue.len() + 1);
         let (reply, receiver) = mpsc::channel();
         self.posts_receiver = Some(receiver);
-        self.workers.spawn(move || {
+        self.workers.spawn_background(move || {
             let result = crate::posts::fetch(&channel_id);
             let _ = reply.send((channel_id, result));
         });
@@ -1870,7 +2136,7 @@ impl VeytuneApp {
             .settings
             .invidious_enabled
             .then(|| self.settings.invidious_instance.clone());
-        self.workers.spawn(move || {
+        self.workers.spawn_background(move || {
             crate::feed::refresh(
                 &channel_ids,
                 generation,
@@ -1922,7 +2188,7 @@ impl VeytuneApp {
             let repaint_ctx = ctx.clone();
             // Decoding happens on this worker too: a grid of 20 JPEG
             // decodes on the UI thread causes visible jank.
-            self.workers.spawn(move || {
+            self.workers.spawn_background(move || {
                 crate::thumbs::load(&batch, &dir, "=https", decode_thumbnail, |id, result| {
                     let _ = sender.send((id, result));
                     repaint_ctx.request_repaint();
@@ -1990,7 +2256,7 @@ impl VeytuneApp {
         match std::process::Command::new(exe).args(args).spawn() {
             Ok(mut child) => {
                 // Reap the child so closed windows don't linger as zombies.
-                self.workers.spawn(move || {
+                self.workers.spawn_reaper(move || {
                     let _ = child.wait();
                 });
                 self.status_message = "Opened new window".to_owned();

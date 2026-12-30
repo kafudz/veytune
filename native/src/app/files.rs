@@ -172,7 +172,7 @@ fn file_row(ui: &mut egui::Ui, entry: &Entry, selected: bool) -> egui::Response 
         9.5,
         dim,
     );
-    let icon = if entry.is_dir { "📁" } else { "📄" };
+    let icon = if entry.is_dir { "\u{f07b}" } else { "\u{f15b}" };
     text(
         rect.left() + 8.0,
         egui::Align2::LEFT_CENTER,
@@ -199,10 +199,10 @@ fn file_row(ui: &mut egui::Ui, entry: &Entry, selected: bool) -> egui::Response 
 /// Shortcuts shown beside the list.
 fn places(export_dir: PathBuf) -> Vec<(&'static str, PathBuf)> {
     [
-        ("🏠 Home", dirs::home_dir()),
-        ("📥 Downloads", dirs::download_dir()),
-        ("📄 Documents", dirs::document_dir()),
-        ("💾 App folder", Some(export_dir)),
+        ("\u{f015} Home", dirs::home_dir()),
+        ("\u{f019} Downloads", dirs::download_dir()),
+        ("\u{f15b} Documents", dirs::document_dir()),
+        ("\u{f07b} App folder", Some(export_dir)),
     ]
     .into_iter()
     .filter_map(|(label, path)| path.filter(|p| p.is_dir()).map(|p| (label, p)))

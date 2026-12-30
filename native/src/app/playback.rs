@@ -96,7 +96,7 @@ impl VeytuneApp {
             if matches!(child.try_wait(), Ok(None)) {
                 let _ = child.kill();
             }
-            self.workers.spawn(move || {
+            self.workers.spawn_reaper(move || {
                 let _ = child.wait();
             });
             if let Some(ipc) = ipc {
@@ -435,7 +435,7 @@ impl VeytuneApp {
                     Some(Err(error)) => {
                         // Uncontrollable and idle: do not leave it running.
                         let _ = child.kill();
-                        self.workers.spawn(move || {
+                        self.workers.spawn_reaper(move || {
                             let _ = child.wait();
                         });
                         self.clear_embed();
@@ -445,7 +445,7 @@ impl VeytuneApp {
                     None => {
                         // External window without IPC. Reap mpv: dropping a
                         // `Child` leaves a zombie until this process exits.
-                        self.workers.spawn(move || {
+                        self.workers.spawn_reaper(move || {
                             let _ = child.wait();
                         });
                         self.status_message = format!("Opened {} in mpv", video.title);
@@ -492,7 +492,7 @@ impl VeytuneApp {
                         egui::Button::new(RichText::new("↻").size(11.0)).small(),
                     );
                     ui.add_sized([34.0, 24.0], egui::Button::new("⛶").small());
-                    ui.add_sized([34.0, 24.0], egui::Button::new("📷").small());
+                    ui.add_sized([34.0, 24.0], egui::Button::new("\u{f030}").small());
                     ui.add_sized(
                         [34.0, 24.0],
                         egui::Button::new(RichText::new(quality_label).size(9.0).strong()).small(),
@@ -593,11 +593,13 @@ impl VeytuneApp {
             if ui
                 .add_sized(
                     [34.0, 24.0],
-                    egui::Button::new("📷").small().fill(if screenshot_open {
-                        theme::p().accent
-                    } else {
-                        Color32::TRANSPARENT
-                    }),
+                    egui::Button::new("\u{f030}")
+                        .small()
+                        .fill(if screenshot_open {
+                            theme::p().accent
+                        } else {
+                            Color32::TRANSPARENT
+                        }),
                 )
                 .clicked()
             {

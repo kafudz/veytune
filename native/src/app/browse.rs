@@ -214,16 +214,22 @@ impl VeytuneApp {
                     .auto_shrink(false)
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| {
-                        self.sidebar_item(ui, collapsed, Tab::Search, "⌂", "Home");
-                        self.sidebar_item(ui, collapsed, Tab::Trending, "🔥", "Trending");
+                        self.sidebar_item(ui, collapsed, Tab::Search, "\u{f015}", "Home");
+                        self.sidebar_item(ui, collapsed, Tab::Trending, "\u{f06d}", "Trending");
                         ui.separator();
-                        self.sidebar_item(ui, collapsed, Tab::Playlists, "≣", "Playlists");
-                        self.sidebar_item(ui, collapsed, Tab::History, "◷", "History");
-                        self.sidebar_item(ui, collapsed, Tab::Downloads, "↓", "Downloads");
-                        self.sidebar_item(ui, collapsed, Tab::Library, "▤", "Library");
-                        self.sidebar_item(ui, collapsed, Tab::Favorites, "♥", "Favorites");
-                        self.sidebar_item(ui, collapsed, Tab::WatchLater, "🕐", "Watch Later");
-                        self.sidebar_item(ui, collapsed, Tab::Settings, "⚙", "Settings");
+                        self.sidebar_item(ui, collapsed, Tab::Playlists, "\u{f0ca}", "Playlists");
+                        self.sidebar_item(ui, collapsed, Tab::History, "\u{f1da}", "History");
+                        self.sidebar_item(ui, collapsed, Tab::Downloads, "\u{f019}", "Downloads");
+                        self.sidebar_item(ui, collapsed, Tab::Library, "\u{f07b}", "Library");
+                        self.sidebar_item(ui, collapsed, Tab::Favorites, "\u{f004}", "Favorites");
+                        self.sidebar_item(
+                            ui,
+                            collapsed,
+                            Tab::WatchLater,
+                            "\u{f017}",
+                            "Watch Later",
+                        );
+                        self.sidebar_item(ui, collapsed, Tab::Settings, "\u{f013}", "Settings");
                         self.sidebar_channels(ui, collapsed);
                         if self.player.is_some() {
                             ui.add_space(4.0);
@@ -600,7 +606,7 @@ impl VeytuneApp {
             .invidious_enabled
             .then(|| self.settings.invidious_instance.clone());
         self.feed_mut(kind).error = None;
-        self.workers.spawn(move || {
+        self.workers.spawn_background(move || {
             let result = match &invidious {
                 Some(instance) => match kind {
                     CategoryKind::Music => crate::invidious::music(instance, 24),
@@ -843,7 +849,7 @@ impl VeytuneApp {
             self.avatar_receiver = Some(receiver);
             let ytdlp = self.ytdlp.clone();
             let id = channel_id.clone();
-            self.workers.spawn(move || {
+            self.workers.spawn_background(move || {
                 let avatar = ytdlp.channel_avatar(&id).unwrap_or_default();
                 let _ = sender.send((id, avatar));
             });
@@ -990,7 +996,7 @@ impl VeytuneApp {
                     let (reply, receiver) = mpsc::channel();
                     self.channel_posts_receiver = Some(receiver);
                     let channel_id = channel_id.to_owned();
-                    self.workers.spawn(move || {
+                    self.workers.spawn_background(move || {
                         let result = crate::posts::fetch(&channel_id);
                         let _ = reply.send((channel_id, result));
                     });
