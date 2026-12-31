@@ -342,38 +342,16 @@ fn focus_is_ours(
 /// or display failures are reported as errors and callers fall back to
 /// mpv's own window. Geometry is synced by the UI loop: `sync(Some(rect))`
 /// maps+moves the child to the physical-pixel rect, `sync(None)` unmaps it.
-/// Sidebar widths (logical points), shared by the UI layout and the
-/// embed resize-replication thread — they must agree exactly or the
-/// replicated player rect drifts during window drags.
+/// How long a new video size must hold before the surface takes it.
+const RESIZE_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// Sidebar widths (logical points).
 pub const SIDEBAR_W_EXPANDED: f32 = 144.0;
 pub const SIDEBAR_W_COLLAPSED: f32 = 48.0;
-
-/// Logical layout basis for thread-side player rect replication.
-#[derive(Clone, Copy)]
-pub struct EmbedBasis {
-    /// Player rect left minus sidebar width (constant across resizes).
-    pub dx: f32,
-    /// Player rect top (logical points; unaffected by width changes).
-    pub top: f32,
-    /// Pinned-player control strip height reserved below the video
-    /// (logical points; 0 unless pinned under the header while scrolled).
-    pub controls_inset: f32,
-    /// Manual sidebar-collapsed preference at sync time.
-    pub manual_collapsed: bool,
-    /// Logical-to-physical scale (pixels per point) at sync time.
-    pub ppp: f32,
-    /// Actual content avail width (logical) at sync time.
-    pub avail: f32,
-    /// Sidebar width assumed at sync time (see `SIDEBAR_W_*`).
-    pub sidebar_w: f32,
-    /// Logical window width at sync time.
-    pub logical_w: f32,
-}
 
 /// State shared between the UI thread (authoritative per-frame sync) and
 /// the resize-listener thread (immediate tracking of parent resizes).
 struct EmbedShared {
-    basis: std::sync::Mutex<Option<EmbedBasis>>,
     /// Floating PiP geometry on the root window (x, y, w, h in root
     /// coordinates); updated by drags and size presets.
     pip_geom: std::sync::Mutex<Option<(i32, i32, u32, u32)>>,
@@ -411,6 +389,8 @@ pub struct X11Embed {
     /// Last rect we actually configured (post-clamp); compared against
     /// the child's real X geometry each sync to catch mpv-side resizes.
     last_applied: Option<(i32, i32, u32, u32)>,
+    /// A new size not applied yet, and since when it has been asked for.
+    pending_size: Option<((u32, u32), std::time::Instant)>,
     shared: std::sync::Arc<EmbedShared>,
     resize_thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -465,7 +445,6 @@ impl X11Embed {
         .check()?;
         conn.flush().context("could not flush X11 requests")?;
         let shared = std::sync::Arc::new(EmbedShared {
-            basis: std::sync::Mutex::new(None),
             pip_geom: std::sync::Mutex::new(None),
             pip: std::sync::atomic::AtomicBool::new(false),
             mapped: std::sync::atomic::AtomicBool::new(false),
@@ -693,64 +672,6 @@ impl X11Embed {
                                     ctx.request_repaint();
                                 }
                             }
-                            if shared.pip.load(Relaxed) || !shared.mapped.load(Relaxed) {
-                                continue;
-                            }
-                            if shared.in_fullscreen.load(Relaxed) {
-                                continue;
-                            }
-                            let basis = match shared.basis.lock() {
-                                Ok(g) => *g,
-                                Err(_) => None,
-                            };
-                            let Some(basis) = basis else {
-                                continue;
-                            };
-                            if basis.ppp <= 0.0 {
-                                continue;
-                            }
-                            // Replicate the Watch layout at the new width:
-                            // sidebar collapses below 720 logical px,
-                            // content stacks below 900px, height is
-                            // width-derived (16:9). Vertical-only drags
-                            // leave the rect unchanged (no stretch/leak).
-                            let lw = size.0 as f32 / basis.ppp;
-                            let collapsed = basis.manual_collapsed || lw < 720.0;
-                            let sidebar_w = if collapsed {
-                                SIDEBAR_W_COLLAPSED
-                            } else {
-                                SIDEBAR_W_EXPANDED
-                            };
-                            // Delta-exact from the measured sync-time avail:
-                            // only the window-width and sidebar-mode deltas
-                            // change it, so no assumed margin constants can
-                            // drift the rect during drags.
-                            let avail = (basis.avail + (lw - basis.logical_w)
-                                - (sidebar_w - basis.sidebar_w))
-                                .max(0.0);
-                            let left_w = if avail < 900.0 { avail } else { avail * 0.67 };
-                            let lx = sidebar_w + basis.dx;
-                            let ly = basis.top;
-                            // Subtract the pinned control strip when the
-                            // basis was captured pinned, so drag-time
-                            // replication doesn't cover the strip either
-                            // (the UI thread's exact sync corrects the
-                            // bottom clamp on the next frame regardless).
-                            let lh = (left_w * 9.0 / 16.0 - basis.controls_inset).max(1.0);
-                            // Same calibrated conversion as the capture
-                            // site, then clamp inside the parent.
-                            let x = ((lx * basis.ppp).round() as i32).clamp(0, size.0 as i32);
-                            let y = ((ly * basis.ppp).round() as i32).clamp(0, size.1 as i32);
-                            let right =
-                                (((lx + left_w) * basis.ppp).round() as i32).min(size.0 as i32);
-                            let bottom =
-                                (((ly + lh) * basis.ppp).round() as i32).min(size.1 as i32);
-                            let cw = ((right - x).max(0) as u32).max(1);
-                            let ch = ((bottom - y).max(0) as u32).max(1);
-                            let aux = ConfigureWindowAux::new().x(x).y(y).width(cw).height(ch);
-                            let _ = conn.configure_window(child, &aux);
-                            let _ = conn.flush();
-                            shared.dirty.store(true, Relaxed);
                         }
                         Ok(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
                         Err(_) => break,
@@ -769,6 +690,7 @@ impl X11Embed {
             mapped: false,
             last_rect: None,
             last_applied: None,
+            pending_size: None,
             shared,
             resize_thread,
         })
@@ -811,14 +733,6 @@ impl X11Embed {
         self.shared
             .exit_requested
             .swap(false, std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// Store the logical layout basis used by the listener thread to
-    /// replicate the player rect during window drags.
-    pub fn set_basis(&self, basis: EmbedBasis) {
-        if let Ok(mut g) = self.shared.basis.lock() {
-            *g = Some(basis);
-        }
     }
 
     /// Register the egui context so parent resizes can wake repaints.
@@ -895,6 +809,38 @@ impl X11Embed {
         }
     }
 
+    /// The size to give the surface now. Every new size makes mpv rebuild
+    /// its picture, which flashes, so while the window is being dragged the
+    /// surface only moves; it is resized once the wanted size holds still.
+    fn settled_size(&mut self, wanted: (u32, u32)) -> (u32, u32) {
+        let now = std::time::Instant::now();
+        let shown = self
+            .last_applied
+            .filter(|_| self.mapped)
+            .map(|(_, _, w, h)| (w, h));
+        let held = self
+            .pending_size
+            .is_some_and(|(size, since)| size == wanted && now - since >= RESIZE_SETTLE);
+        match shown {
+            Some(shown) if shown != wanted && !held => {
+                if self.pending_size.is_none_or(|(size, _)| size != wanted) {
+                    self.pending_size = Some((wanted, now));
+                }
+                // Come back for it even if nothing else causes a frame.
+                if let Ok(ctx) = self.shared.ctx.lock() {
+                    if let Some(ctx) = &*ctx {
+                        ctx.request_repaint_after(RESIZE_SETTLE);
+                    }
+                }
+                shown
+            }
+            _ => {
+                self.pending_size = None;
+                wanted
+            }
+        }
+    }
+
     /// Map/move to `rect` (physical pixels, relative to parent origin), or
     /// unmap when `None`. No-op when the requested state already applies.
     pub fn sync(&mut self, rect: Option<(i32, i32, u32, u32)>) {
@@ -924,6 +870,7 @@ impl X11Embed {
                         Err(_) => false,
                     };
                 if child_mismatch
+                    || self.pending_size.is_some()
                     || self
                         .shared
                         .dirty
@@ -947,6 +894,7 @@ impl X11Embed {
                         _ => (x, y, w, h),
                     };
                     if cw > 0 && ch > 0 {
+                        let (cw, ch) = self.settled_size((cw, ch));
                         let aux = ConfigureWindowAux::new().x(cx).y(cy).width(cw).height(ch);
                         let _ = self.conn.configure_window(self.child, &aux);
                         self.last_applied = Some((cx, cy, cw, ch));
@@ -957,6 +905,7 @@ impl X11Embed {
                 }
             }
             _ => {
+                self.pending_size = None;
                 if self.mapped && self.conn.unmap_window(self.child).is_ok() {
                     self.mapped = false;
                 }
@@ -1490,6 +1439,14 @@ mod tests {
             .check()
             .unwrap();
         embed.sync(Some((0, 0, 400, 220)));
+        assert_eq!(
+            embed.last_applied,
+            Some((0, 0, 320, 180)),
+            "resized mid-drag"
+        );
+        std::thread::sleep(RESIZE_SETTLE);
+        embed.sync(Some((0, 0, 400, 220)));
+        assert_eq!(embed.last_applied, Some((0, 0, 400, 220)));
         // A round trip on the embed's own connection, so the resize is done.
         embed.conn.get_input_focus().unwrap().reply().unwrap();
         let pixel = conn

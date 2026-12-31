@@ -464,6 +464,11 @@ impl YtDlp {
         self.engine.metrics.snapshot()
     }
 
+    /// Start the figures over.
+    pub fn clear_stats(&self) {
+        self.engine.metrics.clear();
+    }
+
     /// The current figures as text.
     pub fn diagnostics(&self) -> String {
         crate::engine::report(

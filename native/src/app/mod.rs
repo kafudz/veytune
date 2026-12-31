@@ -1757,19 +1757,20 @@ impl VeytuneApp {
     }
 
     /// Import legacy Electron/NeDB data (read-only) on a worker thread.
-    fn start_import(&mut self) {
+    fn start_import(&mut self, directory: PathBuf) {
         if self.import_receiver.is_some() {
             return;
         }
         let (sender, receiver) = mpsc::channel();
-        self.workers.spawn(move || {
-            let _ = sender.send(importer::import().map_err(|e| e.to_string()));
-        });
-        self.import_receiver = Some(receiver);
         self.status_message = format!(
             "Importing legacy data from {} (read-only)…",
-            importer::legacy_user_data_dir().display()
+            directory.display()
         );
+        self.workers.spawn(move || {
+            let result = importer::import_from(&directory).map_err(|e| format!("{e:#}"));
+            let _ = sender.send(result);
+        });
+        self.import_receiver = Some(receiver);
         self.error_message = None;
     }
 

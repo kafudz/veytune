@@ -223,25 +223,6 @@ impl VeytuneApp {
                     } else {
                         None
                     };
-                    if let Some(embed) = &self.embed {
-                        let logical_w = ui.ctx().content_rect().width();
-                        let collapsed_eff = self.sidebar_collapsed || logical_w < 720.0;
-                        let sidebar_w = if collapsed_eff {
-                            crate::player::SIDEBAR_W_COLLAPSED
-                        } else {
-                            crate::player::SIDEBAR_W_EXPANDED
-                        };
-                        embed.set_basis(crate::player::EmbedBasis {
-                            dx: rect.left() - sidebar_w,
-                            top: eff_top,
-                            controls_inset: inset,
-                            manual_collapsed: self.sidebar_collapsed,
-                            ppp: ppi,
-                            avail,
-                            sidebar_w,
-                            logical_w,
-                        });
-                    }
                 }
                 let painter = ui.painter().clone();
                 painter.rect_filled(rect, egui::CornerRadius::same(3), theme::p().placeholder);

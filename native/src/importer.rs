@@ -26,7 +26,7 @@ use crate::model::{
     Channel, CommunityPost, FeedVideo, HistoryEntry, Playlist, PlaylistVideo, Profile,
     SearchHistoryEntry,
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -740,12 +740,6 @@ pub fn import_from(dir: &Path) -> Result<ImportData> {
     }
 
     Ok(data)
-}
-
-pub fn import() -> Result<ImportData> {
-    let dir = legacy_user_data_dir();
-    import_from(&dir)
-        .with_context(|| format!("could not import legacy data from {}", dir.display()))
 }
 
 /// Subscription export formats (mirroring the legacy app's choices).

@@ -1,4 +1,5 @@
-//! The pop-up picker for export, import, backup and the download folder.
+//! The pop-up picker for export, import, backup, the download folder and
+//! the legacy FreeTube data folder.
 
 use super::*;
 
@@ -9,12 +10,19 @@ pub(super) enum FileChooserMode {
     Restore,
     /// Choose where downloads go.
     Folder,
+    /// Choose the folder legacy FreeTube data is read from.
+    LegacyData,
 }
 
 impl FileChooserMode {
     /// Whether an existing file is picked, not a name to save under.
     fn reads(&self) -> bool {
         matches!(self, Self::Import | Self::Restore)
+    }
+
+    /// Whether the open folder itself is what gets picked.
+    fn picks_folder(&self) -> bool {
+        matches!(self, Self::Folder | Self::LegacyData)
     }
 }
 
@@ -57,7 +65,7 @@ impl FileChooser {
     /// Open a folder. It is read once here, not on every frame.
     fn go(&mut self, dir: PathBuf) {
         let importing = self.mode.reads();
-        let folders_only = matches!(self.mode, FileChooserMode::Folder);
+        let folders_only = self.mode.picks_folder();
         self.entries = std::fs::read_dir(&dir)
             .into_iter()
             .flatten()
@@ -101,8 +109,22 @@ impl FileChooser {
             FileChooserMode::Import | FileChooserMode::Restore => self.selected.clone(),
             // The folder being looked at.
             FileChooserMode::Folder => Some(self.dir.clone()),
+            // Only a folder that holds FreeTube's files.
+            FileChooserMode::LegacyData => has_legacy_data(&self.dir).then(|| self.dir.clone()),
         }
     }
+}
+
+fn has_legacy_data(dir: &std::path::Path) -> bool {
+    [
+        "profiles.db",
+        "history.db",
+        "playlists.db",
+        "settings.db",
+        "search-history.db",
+    ]
+    .iter()
+    .any(|name| dir.join(name).is_file())
 }
 
 /// Make one new folder directly inside `parent`.
@@ -270,6 +292,19 @@ impl VeytuneApp {
         ));
     }
 
+    pub(super) fn open_legacy_chooser(&mut self) {
+        // The usual place if it is there, else home.
+        let usual = importer::legacy_user_data_dir();
+        let start = Some(usual)
+            .filter(|dir| dir.is_dir())
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let mut chooser = FileChooser::new(FileChooserMode::LegacyData, start, String::new());
+        // FreeTube keeps its data under hidden folders such as ~/.config.
+        chooser.show_hidden = true;
+        self.file_chooser = Some(chooser);
+    }
+
     fn set_download_directory(&mut self, directory: PathBuf) {
         self.settings.download_directory = directory.to_string_lossy().into_owned();
         self.download_directory_edit
@@ -309,6 +344,10 @@ impl VeytuneApp {
             FileChooserMode::Folder => (
                 "Download folder",
                 "Open the folder that downloads should be saved in.",
+            ),
+            FileChooserMode::LegacyData => (
+                "Import FreeTube data",
+                "Open the folder that holds profiles.db and history.db.",
             ),
             FileChooserMode::Restore => (
                 "Restore a backup",
@@ -418,14 +457,11 @@ impl VeytuneApp {
                                         }
                                         if shown == 0 {
                                             ui.label(
-                                                RichText::new(
-                                                    if matches!(state.mode, FileChooserMode::Folder)
-                                                    {
-                                                        "No folders inside this one."
-                                                    } else {
-                                                        "Nothing to show here."
-                                                    },
-                                                )
+                                                RichText::new(if state.mode.picks_folder() {
+                                                    "No folders inside this one."
+                                                } else {
+                                                    "Nothing to show here."
+                                                })
                                                 .color(colors.text_muted),
                                             );
                                         }
@@ -436,7 +472,7 @@ impl VeytuneApp {
                 ui.add_space(8.0);
 
                 let target = state.target();
-                let folder = matches!(state.mode, FileChooserMode::Folder);
+                let folder = state.mode.picks_folder();
                 let replaces =
                     !state.mode.reads() && !folder && target.as_ref().is_some_and(|p| p.is_file());
                 match state.mode {
@@ -475,6 +511,14 @@ impl VeytuneApp {
                                 .color(colors.text_dim),
                         );
                     }
+                    FileChooserMode::LegacyData => {
+                        let note = if target.is_some() {
+                            format!("📂 {}", state.dir.display())
+                        } else {
+                            "No FreeTube data in this folder.".to_owned()
+                        };
+                        ui.label(RichText::new(note).color(colors.text_dim));
+                    }
                     FileChooserMode::Import | FileChooserMode::Restore => {
                         let name = state
                             .selected
@@ -496,6 +540,7 @@ impl VeytuneApp {
                         FileChooserMode::Backup => "Back up",
                         FileChooserMode::Restore => "Restore",
                         FileChooserMode::Folder => "Use this folder",
+                        FileChooserMode::LegacyData => "Import",
                     };
                     let primary = egui::Button::new(RichText::new(label).strong())
                         .fill(colors.accent)
@@ -521,6 +566,7 @@ impl VeytuneApp {
                 FileChooserMode::Backup => self.export_backup_to(path),
                 FileChooserMode::Restore => self.restore_backup_from(path, ctx),
                 FileChooserMode::Folder => self.set_download_directory(path),
+                FileChooserMode::LegacyData => self.start_import(path),
             }
             return;
         }

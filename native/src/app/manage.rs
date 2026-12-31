@@ -604,12 +604,11 @@ impl VeytuneApp {
         settings_section(ui, "Legacy FreeTube data", |ui| {
             ui.label(
                 RichText::new(format!(
-                    "Subscriptions: {}, profiles: {}, playlists: {}, history entries: {}. Import reads {} read-only — the legacy NeDB files are never modified.",
+                    "Subscriptions: {}, profiles: {}, playlists: {}, history entries: {}. Choose your FreeTube data folder to import; its files are only read.",
                     self.library.subscriptions.len(),
                     self.library.profiles.len(),
                     self.library.playlists.len(),
-                    self.library.history.len(),
-                    importer::legacy_user_data_dir().display()
+                    self.library.history.len()
                 ))
                 .size(9.0)
                 .color(theme::p().text_muted),
@@ -621,12 +620,12 @@ impl VeytuneApp {
                     egui::Button::new(if importing {
                         "Importing…"
                     } else {
-                        "Import legacy subscriptions & history"
+                        "Choose FreeTube folder…"
                     }),
                 )
                 .clicked()
             {
-                self.start_import();
+                self.open_legacy_chooser();
             }
         });
 
@@ -711,9 +710,16 @@ impl VeytuneApp {
                 RichText::new("CPU, JavaScript time and memory are sampled, so approximate.")
                     .color(theme::p().text_muted),
             );
-            if ui.button("Copy report").clicked() {
-                ui.ctx().copy_text(self.ytdlp.diagnostics());
-            }
+            ui.horizontal(|ui| {
+                if ui.button("Copy report").clicked() {
+                    ui.ctx().copy_text(self.ytdlp.diagnostics());
+                    self.notify("Report copied".to_owned());
+                }
+                if ui.button("Clear data").clicked() {
+                    self.ytdlp.clear_stats();
+                    self.notify("Performance data cleared".to_owned());
+                }
+            });
             let (iq, dq, bq, active, panics, submitted, rejected) = self.workers.stats();
             ui.add_space(6.0);
             ui.label(

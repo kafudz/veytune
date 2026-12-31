@@ -845,21 +845,6 @@ impl eframe::App for VeytuneApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
             return;
         }
-        // Pre-draw embed sync with last frame's player rect: during scroll
-        // or resize the X11 child tracks the egui layout with no lag, so
-        // it never sits over the title/text below the player area. The
-        // post-draw sync below then applies this frame's exact rect.
-        if self.embed.is_some()
-            && !self.pip
-            && self.current_tab == Tab::Watch
-            && self.player.is_some()
-        {
-            if let Some(rect) = self.video_rect {
-                if let Some(embed) = &mut self.embed {
-                    embed.sync(Some(rect));
-                }
-            }
-        }
         // Esc cancels an in-flight search. The worker thread keeps running
         // yt-dlp to completion (60s cap) but its reply is discarded via the
         // generation counter — the UI is responsive immediately.

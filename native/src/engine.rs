@@ -372,6 +372,10 @@ impl Metrics {
         lock(&self.0).entry(kind).or_default().shared += 1;
     }
 
+    pub fn clear(&self) {
+        lock(&self.0).clear();
+    }
+
     pub fn snapshot(&self) -> Vec<(&'static str, Stat)> {
         lock(&self.0).iter().map(|(k, v)| (*k, *v)).collect()
     }
