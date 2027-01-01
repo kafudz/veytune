@@ -589,6 +589,9 @@ struct PlayerSession {
     pick_auto: bool,
     /// yt-dlp's reason, if the current video could not be loaded.
     extractor_error: Option<String>,
+    /// This session already runs with the mweb/web fallback clients
+    /// (one-shot bot-wall retry); never retry again with them.
+    client_fallback: bool,
     /// Seek target applied once the (re)loaded file reports a duration.
     seek_on_load: f64,
     last_saved_progress: f64,
@@ -1066,6 +1069,9 @@ pub struct VeytuneApp {
     mpv_counter: u64,
     /// Position to seek to after a quality-change respawn.
     pending_seek: f64,
+    /// Next spawned player uses the mweb/web fallback clients (set by
+    /// the one-shot bot-wall retry; consumed by `play_video`).
+    pending_client_fallback: bool,
     /// All detached worker threads (see `Workers`).
     workers: Workers,
     /// YouTube-style layout state.
@@ -1576,6 +1582,7 @@ impl VeytuneApp {
             prev_tab: Tab::Search,
             mpv_counter: 0,
             pending_seek: 0.0,
+            pending_client_fallback: false,
             workers,
             sidebar_collapsed: false,
             searched: false,

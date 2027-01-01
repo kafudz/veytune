@@ -171,7 +171,7 @@ fn extractor_error(text: &str) -> Option<String> {
     if line.contains("Sign in to confirm") && line.contains("not a bot") {
         return Some(
             "YouTube blocked this video for automated access (bot check). \
-             Veytune already tries the mweb/web clients without cookies; \
+             Veytune retries once with the mweb/web clients without cookies; \
              try again later, use a VPN/Tor exit, or open it in a browser."
                 .to_owned(),
         );
@@ -1015,10 +1015,19 @@ pub fn performance_args(embedded: bool) -> Vec<String> {
     args_for(is_low_power(has_gpu(), threads), embedded)
 }
 
+/// Whether an extractor error is YouTube's bot wall — the one failure
+/// worth one retry with the fallback player clients.
+pub fn is_bot_wall(text: &str) -> bool {
+    crate::ytdlp::is_bot_wall(text)
+}
+
 /// Options every player launch starts with. Only mpv options belong here:
-/// mpv exits on one it does not know, and then nothing plays.
-pub fn base_args(format: &str) -> Vec<String> {
-    vec![
+/// mpv exits on one it does not know, and then nothing plays. The player
+/// clients are chosen by `fallback_client`: the default clients first
+/// (they carry the full HD ladder), the mweb/web fallback only after a
+/// bot-wall failure (see `ytdlp::FALLBACK_PLAYER_CLIENT_ARGS`).
+pub fn base_args_with_client(format: &str, fallback_client: bool) -> Vec<String> {
+    let mut args = vec![
         "--no-config".to_owned(),
         "--ytdl=yes".to_owned(),
         // The same JavaScript runtime as our own yt-dlp calls. mpv does
@@ -1028,9 +1037,6 @@ pub fn base_args(format: &str) -> Vec<String> {
             "--ytdl-raw-options-append=no-js-runtimes={}",
             crate::ytdlp::js_runtime_option()
         ),
-        // Default TV/VisionOS clients trip YouTube's bot wall on many
-        // IPs; mweb/web extract without cookies (see ytdlp::PLAYER_CLIENT_ARGS).
-        "--ytdl-raw-options-append=extractor-args=youtube:player_client=mweb,web".to_owned(),
         format!("--ytdl-format={format}"),
         "--title=VeyTune".to_owned(),
         // Ride out a dropped connection instead of ending the video, and
@@ -1039,7 +1045,14 @@ pub fn base_args(format: &str) -> Vec<String> {
         "--stream-lavf-o-append=reconnect=1".to_owned(),
         "--stream-lavf-o-append=reconnect_streamed=1".to_owned(),
         "--stream-lavf-o-append=reconnect_delay_max=5".to_owned(),
-    ]
+    ];
+    if fallback_client {
+        args.push(format!(
+            "--ytdl-raw-options-append={}",
+            crate::ytdlp::fallback_client_option()
+        ));
+    }
+    args
 }
 
 /// What the caption key should select: `Some(None)` turns captions off,
@@ -1235,6 +1248,21 @@ mod tests {
     }
 
     #[test]
+    fn fallback_client_is_opt_in_only() {
+        // Default launch must not pin the 360p-capping mweb client;
+        // only the explicit bot-wall retry may.
+        assert!(!base_args_with_client("best", false)
+            .iter()
+            .any(|arg| arg.contains("player_client")));
+        assert!(base_args_with_client("best", true)
+            .iter()
+            .any(|arg| arg.contains("player_client=mweb,web")));
+        assert!(is_bot_wall("ERROR: Sign in to confirm you're not a bot"));
+        assert!(is_bot_wall("YouTube blocked this video (bot check)."));
+        assert!(!is_bot_wall("ERROR: private video"));
+    }
+
+    #[test]
     fn caption_args_empty_unless_language_set() {
         assert!(caption_args("").is_empty());
         assert!(caption_args("  ").is_empty());
@@ -1245,7 +1273,7 @@ mod tests {
     /// Asks the installed mpv; skipped on machines without it.
     #[test]
     fn mpv_accepts_every_launch_option() {
-        let mut args = base_args("best");
+        let mut args = base_args_with_client("best", false);
         args.extend(caption_args("de"));
         args.extend(auto_caption_args("de"));
         args.extend(args_for(true, true));
@@ -1261,6 +1289,17 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stdout)
         );
+        let fallback = std::process::Command::new("mpv")
+            .args(base_args_with_client("best", true))
+            .arg("--version")
+            .output();
+        if let Ok(output) = fallback {
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+        }
     }
 
     #[test]

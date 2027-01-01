@@ -549,6 +549,17 @@ impl VeytuneApp {
                     self.save_player_progress();
                 }
             }
+            // One-shot bot-wall fallback: the default clients were
+            // refused, so respawn once with mweb/web instead of
+            // failing. `client_fallback` on the new session stops any
+            // loop; a second refusal falls through to the error below.
+            let bot_fallback = self.player.as_ref().is_some_and(|s| {
+                !s.client_fallback
+                    && !s.loaded
+                    && s.extractor_error
+                        .as_deref()
+                        .is_some_and(crate::player::is_bot_wall)
+            });
             // What yt-dlp said beats mpv's "loading failed". A player that
             // quit or lost its socket may only have left that.
             if failure.is_some() || exit.is_some() || disconnected {
@@ -558,7 +569,9 @@ impl VeytuneApp {
                     .and_then(|s| s.extractor_error.take())
                     .or(failure);
             }
-            if let Some(reason) = failure {
+            if bot_fallback {
+                self.restart_with_fallback_client();
+            } else if let Some(reason) = failure {
                 self.fail_playback(&reason);
             } else if let Some((status, session)) = exit.zip(self.player.as_ref()) {
                 // Live streams have no meaningful seek target: never

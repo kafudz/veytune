@@ -145,12 +145,28 @@ pub fn quickjs_executable() -> PathBuf {
     }
 }
 
-/// YouTube player clients for extraction. The default clients (TV /
-/// VisionOS) now hit "Sign in to confirm you're not a bot" on many
-/// videos/IPs; `mweb` first still yields playable formats (verified
-/// against yt-dlp 2026.12.12) and `web` is the fallback. No cookies are
-/// read — this only chooses which unauthenticated client asks.
-pub const PLAYER_CLIENT_ARGS: [&str; 2] = ["--extractor-args", "youtube:player_client=mweb,web"];
+/// Fallback YouTube player clients, used only after the default clients
+/// hit YouTube's bot wall ("Sign in to confirm you're not a bot"). The
+/// default clients offer the full HD format ladder, while `mweb` caps
+/// many videos at 360p, so `mweb,web` must never be the first choice —
+/// only the one-shot retry. No cookies are read either way.
+pub const FALLBACK_PLAYER_CLIENT_ARGS: [&str; 2] =
+    ["--extractor-args", "youtube:player_client=mweb,web"];
+
+/// Whether `text` (yt-dlp stderr, an error chain, or our own friendly
+/// bot-wall wording) is YouTube's bot check — the one failure where
+/// retrying with the fallback clients can succeed.
+pub fn is_bot_wall(text: &str) -> bool {
+    (text.contains("Sign in to confirm") && text.contains("not a bot"))
+        || text.contains("bot check")
+        || text.contains("not a bot")
+}
+
+/// The mpv `--ytdl-raw-options-append` value for the fallback clients,
+/// or `None` for the default (HD-capable) clients.
+pub fn fallback_client_option() -> &'static str {
+    "extractor-args=youtube:player_client=mweb,web"
+}
 
 /// A warning if the `qjs` yt-dlp will find is one of the very slow ones.
 pub fn check_quickjs() {
@@ -603,7 +619,31 @@ impl YtDlp {
         timeout: Duration,
         cancel: Option<&std::sync::atomic::AtomicBool>,
         nice: i32,
+        mut usage: Option<&mut Usage>,
+    ) -> Result<CapturedOutput> {
+        // HD first: the default clients carry the full format ladder.
+        // Only a bot-wall failure earns one retry with the fallback
+        // clients (either way no cookies are read).
+        let first =
+            self.run_capture_attempt(args, timeout, cancel, nice, usage.as_deref_mut(), false)?;
+        if first.status_success || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Ok(first);
+        }
+        let stderr = String::from_utf8_lossy(&first.stderr);
+        if !is_bot_wall(&stderr) {
+            return Ok(first);
+        }
+        self.run_capture_attempt(args, timeout, cancel, nice, usage, true)
+    }
+
+    fn run_capture_attempt(
+        &self,
+        args: &[String],
+        timeout: Duration,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        nice: i32,
         usage: Option<&mut Usage>,
+        fallback_client: bool,
     ) -> Result<CapturedOutput> {
         let mut command = Command::new(&self.executable);
         set_pdeathsig(&mut command);
@@ -612,9 +652,11 @@ impl YtDlp {
         if nice > 0 {
             lower_priority(&mut command, nice);
         }
+        if fallback_client {
+            command.args(FALLBACK_PLAYER_CLIENT_ARGS);
+        }
         let mut child = command
             .args(js_args())
-            .args(PLAYER_CLIENT_ARGS)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1174,6 +1216,32 @@ impl YtDlp {
         events: &Sender<DownloadEvent>,
         cancel: &Arc<AtomicBool>,
     ) -> Result<()> {
+        // HD first (default clients); one retry with the fallback
+        // clients only when YouTube's bot wall stopped the extraction.
+        match self.download_attempt(url, destination, options, task_id, events, cancel, false) {
+            Err(error) if !cancel.load(Ordering::Relaxed) && is_bot_wall(&error.to_string()) => {
+                let _ = events.send(DownloadEvent {
+                    task_id,
+                    message: "Retrying with an alternate YouTube client…".to_owned(),
+                    ..Default::default()
+                });
+                self.download_attempt(url, destination, options, task_id, events, cancel, true)
+            }
+            other => other,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn download_attempt(
+        &self,
+        url: &str,
+        destination: &Path,
+        options: &DownloadOptions,
+        task_id: u64,
+        events: &Sender<DownloadEvent>,
+        cancel: &Arc<AtomicBool>,
+        fallback_client: bool,
+    ) -> Result<()> {
         validate_youtube_url(url)?;
         if !destination.is_absolute() {
             bail!("Download destination must be an absolute path");
@@ -1240,9 +1308,11 @@ impl YtDlp {
                     .arg(record);
             }
         }
+        if fallback_client {
+            download_command.args(FALLBACK_PLAYER_CLIENT_ARGS);
+        }
         let mut child = download_command
             .args(js_args())
-            .args(PLAYER_CLIENT_ARGS)
             .args([
                 "--ignore-config",
                 "--newline",

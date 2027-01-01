@@ -134,6 +134,7 @@ impl VeytuneApp {
         self.play_video(&video);
         let Some(session) = &mut self.player else {
             self.pending_seek = 0.0;
+            self.pending_client_fallback = false;
             self.clear_embed();
             return;
         };
@@ -147,6 +148,21 @@ impl VeytuneApp {
         session.handle.set_loop(loop_on);
         if fullscreen {
             session.handle.set_fullscreen(true);
+        }
+    }
+
+    /// One-shot bot-wall retry: respawn mpv with the mweb/web fallback
+    /// clients (spawn-time option, so a restart is required), keeping
+    /// the position. The new session is marked so it never loops.
+    pub(super) fn restart_with_fallback_client(&mut self) {
+        let Some(session) = &self.player else {
+            return;
+        };
+        let position = session.position.max(session.seek_on_load);
+        self.pending_client_fallback = true;
+        self.restart_player(position);
+        if self.player.is_some() {
+            self.notify("Retrying with an alternate YouTube client…".to_owned());
         }
     }
 
@@ -276,6 +292,10 @@ impl VeytuneApp {
                 session.seek_on_load = std::mem::take(&mut self.pending_seek);
                 session.chapters.clear();
                 session.extractor_error = None;
+                // The running mpv keeps its spawn-time clients; a new
+                // video starts the bot-wall fallback story afresh.
+                session.client_fallback = false;
+                self.pending_client_fallback = false;
                 session.subtitles.clear();
                 session.pick_auto = self.auto_captions;
                 // A track number picked before would mean another language.
@@ -292,11 +312,12 @@ impl VeytuneApp {
             return;
         }
 
+        let client_fallback = std::mem::take(&mut self.pending_client_fallback);
         let mut command = Command::new("mpv");
-        for arg in crate::player::base_args(&crate::ytdlp::player_format(
-            &self.settings.quality_override,
-            self.settings.max_height,
-        )) {
+        for arg in crate::player::base_args_with_client(
+            &crate::ytdlp::player_format(&self.settings.quality_override, self.settings.max_height),
+            client_fallback,
+        ) {
             command.arg(arg);
         }
         for arg in crate::player::caption_args(&self.settings.caption_lang) {
@@ -418,6 +439,7 @@ impl VeytuneApp {
                             subtitles: Vec::new(),
                             pick_auto: self.auto_captions,
                             extractor_error: None,
+                            client_fallback,
                             ipc: ipc_path,
                             video: video.clone(),
                             loads: 1,
