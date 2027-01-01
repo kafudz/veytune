@@ -107,6 +107,13 @@ struct SearchDump {
 /// By default it would look for Deno only.
 const JS_ARGS: [&str; 3] = ["--no-js-runtimes", "--js-runtimes", "quickjs"];
 
+/// YouTube player clients for extraction. The default clients (TV /
+/// VisionOS) now hit "Sign in to confirm you're not a bot" on many
+/// videos/IPs; `mweb` first still yields playable formats (verified
+/// against yt-dlp 2026.12.12) and `web` is the fallback. No cookies are
+/// read — this only chooses which unauthenticated client asks.
+pub const PLAYER_CLIENT_ARGS: [&str; 2] = ["--extractor-args", "youtube:player_client=mweb,web"];
+
 /// A warning if the `qjs` yt-dlp will find is one of the very slow ones.
 pub fn check_quickjs() {
     let _ = QUICKJS.set(probe_quickjs());
@@ -569,6 +576,7 @@ impl YtDlp {
         }
         let mut child = command
             .args(JS_ARGS)
+            .args(PLAYER_CLIENT_ARGS)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1196,6 +1204,7 @@ impl YtDlp {
         }
         let mut child = download_command
             .args(JS_ARGS)
+            .args(PLAYER_CLIENT_ARGS)
             .args([
                 "--ignore-config",
                 "--newline",
