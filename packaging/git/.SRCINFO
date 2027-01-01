@@ -21,7 +21,6 @@ pkgbase = veytune-git
 	depends = mpv
 	depends = wayland
 	depends = python
-	depends = quickjs-ng>=0.12.0
 	optdepends = noto-fonts: default UI font
 	optdepends = noto-fonts-cjk: CJK fallback font (second loaded)
 	optdepends = noto-fonts-emoji: color emoji
@@ -30,12 +29,15 @@ pkgbase = veytune-git
 	conflicts = veytune
 	conflicts = veytune-local
 	noextract = yt-dlp-2026.12.12
+	noextract = qjs-0.19.0
 	options = !strip
 	options = !debug
 	options = !lto
 	source = veytune::git+https://github.com/kafudz/veytune.git#branch=main
 	source = yt-dlp-2026.12.12::https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp
+	source = qjs-0.19.0::https://github.com/quickjs-ng/quickjs/releases/download/v0.19.0/qjs-linux-x86_64
 	sha256sums = SKIP
 	sha256sums = 64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf
+	sha256sums = a3ccc5e977de30b9441a9100fa07479f2e307330d9df6cd62dec0ea7e14393cb
 
 pkgname = veytune-git

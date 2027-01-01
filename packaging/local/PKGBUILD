@@ -15,8 +15,13 @@ license=('AGPL-3.0-or-later')
 # To update: change the version and take the checksum of the `yt-dlp` file
 # from the release's SHA2-256SUMS.
 _ytdlp=2026.12.12
+# Pinned QuickJS-ng static binary (x86_64), shipped next to yt-dlp so
+# no system quickjs-ng is needed. To update (aarch64 builds need the
+# qjs-linux-aarch64 asset + its checksum instead): bump the version
+# and take the asset's sha256.
+_quickjs=0.19.0
 depends=('curl' 'ffmpeg' 'libglvnd' 'libx11' 'libxcb' 'libxcursor' 'libxi'
-         'libxinerama' 'libxkbcommon' 'libxrandr' 'mpv' 'wayland' 'python' 'quickjs-ng>=0.12.0')
+         'libxinerama' 'libxkbcommon' 'libxrandr' 'mpv' 'wayland' 'python')
 makedepends=('cargo')
 optdepends=('noto-fonts: default UI font'
             'noto-fonts-cjk: CJK fallback font (second loaded)'
@@ -27,9 +32,11 @@ conflicts=('veytune' 'veytune-git')
 # Cargo already strips and does its own LTO.
 options=('!strip' '!debug' '!lto')
 
-source=("yt-dlp-$_ytdlp::https://github.com/yt-dlp/yt-dlp/releases/download/$_ytdlp/yt-dlp")
-noextract=("yt-dlp-$_ytdlp")
-sha256sums=('64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf')
+source=("yt-dlp-$_ytdlp::https://github.com/yt-dlp/yt-dlp/releases/download/$_ytdlp/yt-dlp"
+        "qjs-$_quickjs::https://github.com/quickjs-ng/quickjs/releases/download/v${_quickjs}/qjs-linux-x86_64")
+noextract=("yt-dlp-$_ytdlp" "qjs-$_quickjs")
+sha256sums=('64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf'
+            'a3ccc5e977de30b9441a9100fa07479f2e307330d9df6cd62dec0ea7e14393cb')
 
 build() {
   cd "$startdir/../../native"
@@ -51,6 +58,7 @@ package() {
 
   install -Dm755 "$srcdir/cargo-target/release/veytune" "$pkgdir/usr/bin/veytune"
   install -Dm755 "$srcdir/yt-dlp-$_ytdlp" "$pkgdir/usr/lib/veytune/yt-dlp"
+  install -Dm755 "$srcdir/qjs-$_quickjs" "$pkgdir/usr/lib/veytune/qjs"
   install -Dm644 "$repo/_icons/icon.svg" \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/veytune.svg"
   install -Dm644 "$repo/_icons/veytune-symbolic.svg" \

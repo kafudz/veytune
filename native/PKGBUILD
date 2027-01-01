@@ -11,6 +11,11 @@ license=('AGPL-3.0-or-later')
 # To update: change the version and take the checksum of the `yt-dlp` file
 # from the release's SHA2-256SUMS.
 _ytdlp=2026.12.12
+# Pinned QuickJS-ng static binary (x86_64), shipped next to yt-dlp so
+# no system quickjs-ng is needed. To update (aarch64 builds need the
+# qjs-linux-aarch64 asset + its checksum instead): bump the version
+# and take the asset's sha256.
+_quickjs=0.19.0
 depends=(
   'curl'
   'ffmpeg'
@@ -25,7 +30,6 @@ depends=(
   'mpv'
   'python'
   'wayland'
-  'quickjs-ng'
 )
 makedepends=('cargo' 'git')
 provides=('veytune-git')
@@ -37,10 +41,12 @@ optdepends=('noto-fonts: default UI font'
 # !lto: Cargo does its own thin LTO.
 options=('!strip' '!debug' '!lto')
 source=("veytune::git+https://github.com/kafudz/veytune.git#tag=v${pkgver}"
-        "yt-dlp-$_ytdlp::https://github.com/yt-dlp/yt-dlp/releases/download/$_ytdlp/yt-dlp")
-noextract=("yt-dlp-$_ytdlp")
+        "yt-dlp-$_ytdlp::https://github.com/yt-dlp/yt-dlp/releases/download/$_ytdlp/yt-dlp"
+        "qjs-$_quickjs::https://github.com/quickjs-ng/quickjs/releases/download/v${_quickjs}/qjs-linux-x86_64")
+noextract=("yt-dlp-$_ytdlp" "qjs-$_quickjs")
 sha256sums=('SKIP'
-            '64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf')
+            '64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf'
+            'a3ccc5e977de30b9441a9100fa07479f2e307330d9df6cd62dec0ea7e14393cb')
 
 prepare() {
   cd "$srcdir/veytune/native"
@@ -96,6 +102,7 @@ package() {
 
   install -Dm755 "$binary" "$pkgdir/usr/bin/veytune"
   install -Dm755 "$srcdir/yt-dlp-$_ytdlp" "$pkgdir/usr/lib/veytune/yt-dlp"
+  install -Dm755 "$srcdir/qjs-$_quickjs" "$pkgdir/usr/lib/veytune/qjs"
   install -Dm644 "$repo_dir/_icons/icon.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/veytune.svg"
   if [[ -f $repo_dir/_icons/veytune-symbolic.svg ]]; then
     install -Dm644 "$repo_dir/_icons/veytune-symbolic.svg" \

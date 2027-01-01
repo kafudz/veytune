@@ -1024,7 +1024,10 @@ pub fn base_args(format: &str) -> Vec<String> {
         // The same JavaScript runtime as our own yt-dlp calls. mpv does
         // not keep the order of separate options, and clearing the list
         // must come first: the second flag travels as the first's value.
-        "--ytdl-raw-options-append=no-js-runtimes=--js-runtimes=quickjs".to_owned(),
+        format!(
+            "--ytdl-raw-options-append=no-js-runtimes={}",
+            crate::ytdlp::js_runtime_option()
+        ),
         // Default TV/VisionOS clients trip YouTube's bot wall on many
         // IPs; mweb/web extract without cookies (see ytdlp::PLAYER_CLIENT_ARGS).
         "--ytdl-raw-options-append=extractor-args=youtube:player_client=mweb,web".to_owned(),

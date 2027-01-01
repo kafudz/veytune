@@ -104,8 +104,46 @@ struct SearchDump {
 }
 
 /// yt-dlp runs YouTube's JavaScript with QuickJS (`qjs`) and nothing else.
-/// By default it would look for Deno only.
-const JS_ARGS: [&str; 3] = ["--no-js-runtimes", "--js-runtimes", "quickjs"];
+/// By default it would look for Deno only. The packaged builds ship a
+/// pinned static `qjs` next to yt-dlp (`/usr/lib/veytune/qjs`); prefer it
+/// so no system quickjs-ng is needed. Source builds fall back to `PATH`.
+const PACKAGED_QJS: &str = "/usr/lib/veytune/qjs";
+
+fn js_args() -> Vec<String> {
+    let bundled = std::path::Path::new(PACKAGED_QJS);
+    if bundled.is_file() {
+        vec![
+            "--no-js-runtimes".to_owned(),
+            format!("--js-runtimes=quickjs:{PACKAGED_QJS}"),
+        ]
+    } else {
+        vec![
+            "--no-js-runtimes".to_owned(),
+            "--js-runtimes".to_owned(),
+            "quickjs".to_owned(),
+        ]
+    }
+}
+
+/// The single `--js-runtimes` value for yt-dlp/mpv: the bundled `qjs`
+/// path when packaged, else plain `quickjs` (found on `PATH`).
+pub fn js_runtime_option() -> String {
+    if std::path::Path::new(PACKAGED_QJS).is_file() {
+        format!("--js-runtimes=quickjs:{PACKAGED_QJS}")
+    } else {
+        "--js-runtimes=quickjs".to_owned()
+    }
+}
+
+/// The `qjs` binary yt-dlp will use (bundled if present, else `qjs`).
+pub fn quickjs_executable() -> PathBuf {
+    let bundled = Path::new(PACKAGED_QJS);
+    if bundled.is_file() {
+        bundled.to_path_buf()
+    } else {
+        PathBuf::from("qjs")
+    }
+}
 
 /// YouTube player clients for extraction. The default clients (TV /
 /// VisionOS) now hit "Sign in to confirm you're not a bot" on many
@@ -127,7 +165,7 @@ pub fn quickjs_problem() -> Option<&'static str> {
 static QUICKJS: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 
 fn probe_quickjs() -> Option<String> {
-    match Command::new("qjs")
+    match Command::new(quickjs_executable())
         .arg("--help")
         .stdin(Stdio::null())
         .output()
@@ -575,7 +613,7 @@ impl YtDlp {
             lower_priority(&mut command, nice);
         }
         let mut child = command
-            .args(JS_ARGS)
+            .args(js_args())
             .args(PLAYER_CLIENT_ARGS)
             .args(args)
             .stdin(Stdio::null())
@@ -1203,7 +1241,7 @@ impl YtDlp {
             }
         }
         let mut child = download_command
-            .args(JS_ARGS)
+            .args(js_args())
             .args(PLAYER_CLIENT_ARGS)
             .args([
                 "--ignore-config",
