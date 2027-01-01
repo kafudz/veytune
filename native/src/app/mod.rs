@@ -1160,21 +1160,55 @@ pub struct VeytuneApp {
     screenshot_receiver: Option<Receiver<Result<PathBuf, String>>>,
     egui_ctx: egui::Context,
     /// Header badge and wordmark.
-    header_logo: Option<egui::TextureHandle>,
-    header_wordmark: Option<egui::TextureHandle>,
+    header_logo: Option<HeaderImage>,
+    header_wordmark: Option<HeaderImage>,
 }
 
-/// Decode and upload an embedded header image. The mipmaps keep it smooth
-/// when drawn much smaller than it is stored.
-fn load_header_image(ctx: &egui::Context, name: &str, png: &[u8]) -> Option<egui::TextureHandle> {
-    let img = image::load_from_memory(png).ok()?.to_rgba8();
-    let (w, h) = (img.width() as usize, img.height() as usize);
-    let image = egui::ColorImage::from_rgba_unmultiplied([w, h], img.as_raw());
-    let options = egui::TextureOptions {
-        mipmap_mode: Some(egui::TextureFilter::Linear),
-        ..egui::TextureOptions::LINEAR
-    };
-    Some(ctx.load_texture(name, image, options))
+/// An embedded header image, resampled to the exact pixel height it is drawn
+/// at: letting the GPU shrink it several times over looks soft.
+struct HeaderImage {
+    name: &'static str,
+    /// Premultiplied, so that resampling does not fringe the edges.
+    source: image::RgbaImage,
+    texture: Option<(u32, egui::TextureHandle)>,
+}
+
+impl HeaderImage {
+    fn new(name: &'static str, png: &[u8]) -> Option<Self> {
+        let mut source = image::load_from_memory(png).ok()?.to_rgba8();
+        for pixel in source.pixels_mut() {
+            let alpha = u16::from(pixel[3]);
+            for channel in &mut pixel.0[..3] {
+                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            }
+        }
+        Some(Self {
+            name,
+            source,
+            texture: None,
+        })
+    }
+
+    /// The image `height` physical pixels tall, made when first needed.
+    fn at_height(&mut self, ctx: &egui::Context, height: u32) -> &egui::TextureHandle {
+        if self.texture.as_ref().is_none_or(|(h, _)| *h != height) {
+            let (w, h) = self.source.dimensions();
+            let width = ((w * height + h / 2) / h).max(1);
+            let scaled = image::imageops::resize(
+                &self.source,
+                width,
+                height,
+                image::imageops::FilterType::Lanczos3,
+            );
+            let image = egui::ColorImage::from_rgba_premultiplied(
+                [width as usize, height as usize],
+                scaled.as_raw(),
+            );
+            let texture = ctx.load_texture(self.name, image, egui::TextureOptions::LINEAR);
+            self.texture = Some((height, texture));
+        }
+        &self.texture.as_ref().expect("made above").1
+    }
 }
 
 /// Civil date (`YYYY-MM-DD`) for a count of days since 1970-01-01
@@ -1616,13 +1650,11 @@ impl VeytuneApp {
             screenshot_open: false,
             screenshot_receiver: None,
             egui_ctx: cc.egui_ctx.clone(),
-            header_logo: load_header_image(
-                &cc.egui_ctx,
+            header_logo: HeaderImage::new(
                 "header-logo",
                 include_bytes!("../../assets/header-logo.png"),
             ),
-            header_wordmark: load_header_image(
-                &cc.egui_ctx,
+            header_wordmark: HeaderImage::new(
                 "header-wordmark",
                 include_bytes!("../../assets/header-wordmark.png"),
             ),
@@ -2537,7 +2569,7 @@ mod decode_tests {
 /// Write an export, never over Veytune's own files, and read it back.
 fn write_verified(path: &std::path::Path, contents: &str) -> Result<String, String> {
     if storage::is_own_file(path) {
-        return Err("that is one of Veytune's own data files".to_owned());
+        return Err("that is one of VeyTune's own data files".to_owned());
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;

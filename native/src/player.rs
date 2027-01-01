@@ -1018,7 +1018,7 @@ pub fn base_args(format: &str) -> Vec<String> {
         // must come first: the second flag travels as the first's value.
         "--ytdl-raw-options-append=no-js-runtimes=--js-runtimes=quickjs".to_owned(),
         format!("--ytdl-format={format}"),
-        "--title=Veytune".to_owned(),
+        "--title=VeyTune".to_owned(),
         // Ride out a dropped connection instead of ending the video, and
         // give up on a silent one.
         "--network-timeout=30".to_owned(),

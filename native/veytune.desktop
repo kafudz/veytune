@@ -1,9 +1,9 @@
 [Desktop Entry]
-Name=Veytune
+Name=VeyTune
 Comment=A native Rust YouTube client powered by yt-dlp
 Exec=veytune
 Terminal=false
 Type=Application
 Icon=veytune
-StartupWMClass=veytune
+StartupWMClass=VeyTune
 Categories=AudioVideo;Video;Player;Network;

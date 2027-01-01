@@ -586,14 +586,14 @@ impl VeytuneApp {
                 }
             }
             ui.label(
-                RichText::new("HTTP proxies only; SOCKS is not supported. Press Save proxy, then restart Veytune. A password is stored unencrypted in the settings file.")
+                RichText::new("HTTP proxies only; SOCKS is not supported. Press Save proxy, then restart VeyTune. A password is stored unencrypted in the settings file.")
                     .size(9.0)
                     .color(theme::p().text_muted),
             );
             if ui.button("Save proxy").clicked() {
                 match storage::save_settings(&self.settings) {
                     Ok(()) => {
-                        self.notify("Saved. Restart Veytune to apply".to_owned());
+                        self.notify("Saved. Restart VeyTune to apply".to_owned());
                         self.error_message = None;
                     }
                     Err(error) => self.error_message = Some(error.to_string()),
@@ -631,7 +631,7 @@ impl VeytuneApp {
 
         settings_section(ui, "Subscriptions", |ui| {
             ui.label(
-                RichText::new("Export writes to a file you choose (active profile). Import accepts .opml/.xml, YouTube/NewPipe .json, .csv, and Veytune .db files.")
+                RichText::new("Export writes to a file you choose (active profile). Import accepts .opml/.xml, YouTube/NewPipe .json, .csv, and VeyTune .db files.")
                     .size(9.0)
                     .color(theme::p().text_muted),
             );
@@ -649,7 +649,7 @@ impl VeytuneApp {
                 if ui.small_button("Export NewPipe JSON…").clicked() {
                     self.open_export_chooser(importer::SubscriptionExport::NewPipeJson);
                 }
-                if ui.small_button("Export Veytune DB…").clicked() {
+                if ui.small_button("Export VeyTune DB…").clicked() {
                     self.open_export_chooser(importer::SubscriptionExport::VeytuneDb);
                 }
             });
@@ -741,7 +741,7 @@ impl VeytuneApp {
                 if let Err(error) = storage::save_settings(&self.settings) {
                     self.error_message = Some(error.to_string());
                 } else {
-                    self.notify("Worker thread count saved; restart Veytune to apply".to_owned());
+                    self.notify("Worker thread count saved; restart VeyTune to apply".to_owned());
                 }
             }
         });
@@ -754,7 +754,7 @@ impl VeytuneApp {
         });
 
         settings_section(ui, "About", |ui| {
-            ui.label(format!("Veytune {}", env!("CARGO_PKG_VERSION")));
+            ui.label(format!("VeyTune {}", env!("CARGO_PKG_VERSION")));
             ui.label("Created by Dadang Mahfud (kafudz)");
             ui.label("https://github.com/kafudz/veytune");
         });

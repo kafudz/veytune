@@ -338,7 +338,7 @@ impl VeytuneApp {
             }
             FileChooserMode::Import => (
                 "Import subscriptions",
-                "OPML, XML, JSON, CSV and Veytune DB files are listed.",
+                "OPML, XML, JSON, CSV and VeyTune DB files are listed.",
             ),
             FileChooserMode::Backup => ("Back up everything", "Choose a folder and a file name."),
             FileChooserMode::Folder => (

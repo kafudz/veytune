@@ -427,7 +427,7 @@ fn save_merged<T: Stored>(path: &Path, base: Option<&Value>, value: &T) -> Resul
             let disk = match decode::<T>(&bytes) {
                 Decoded::Ok(disk) => Some(disk),
                 Decoded::Newer(..) => anyhow::bail!(
-                    "{} was written by a newer Veytune, so it is kept as is",
+                    "{} was written by a newer VeyTune, so it is kept as is",
                     path.display()
                 ),
                 Decoded::Salvaged(disk, dropped) => {

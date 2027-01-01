@@ -83,14 +83,19 @@ impl VeytuneApp {
                     } else {
                         Color32::WHITE
                     };
-                    for (texture, tint) in [
-                        (&self.header_logo, Color32::WHITE),
-                        (&self.header_wordmark, ink),
+                    let ppp = left.ctx().pixels_per_point();
+                    let pixels = (height * ppp).round().max(1.0) as u32;
+                    for (header, tint) in [
+                        (&mut self.header_logo, Color32::WHITE),
+                        (&mut self.header_wordmark, ink),
                     ] {
-                        let Some(texture) = texture else { continue };
-                        let size =
-                            texture.resolution_vec2() * (height / texture.resolution_vec2().y);
+                        let Some(header) = header else { continue };
+                        let texture = header.at_height(left.ctx(), pixels);
+                        let size = texture.resolution_vec2() / ppp;
                         let (rect, _) = left.allocate_exact_size(size, egui::Sense::hover());
+                        // One texel per screen pixel: start on a pixel edge.
+                        let min = ((rect.min.to_vec2() * ppp).round() / ppp).to_pos2();
+                        let rect = egui::Rect::from_min_size(min, size);
                         let whole =
                             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                         left.painter().image(texture.id(), rect, whole, tint);

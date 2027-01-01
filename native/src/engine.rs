@@ -340,7 +340,11 @@ pub struct Run {
 }
 
 #[derive(Default)]
-pub struct Metrics(Mutex<BTreeMap<&'static str, Stat>>);
+pub struct Metrics(
+    Mutex<BTreeMap<&'static str, Stat>>,
+    /// Why the latest failed run of each kind failed.
+    Mutex<BTreeMap<&'static str, String>>,
+);
 
 impl Metrics {
     pub fn ran(&self, kind: &'static str, run: Run) {
@@ -372,7 +376,16 @@ impl Metrics {
         lock(&self.0).entry(kind).or_default().shared += 1;
     }
 
+    pub fn failed_because(&self, kind: &'static str, reason: String) {
+        lock(&self.1).insert(kind, reason);
+    }
+
+    pub fn last_failures(&self) -> Vec<(&'static str, String)> {
+        lock(&self.1).iter().map(|(k, v)| (*k, v.clone())).collect()
+    }
+
     pub fn clear(&self) {
+        lock(&self.1).clear();
         lock(&self.0).clear();
     }
 

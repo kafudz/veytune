@@ -43,16 +43,16 @@ pub fn parse(text: &str) -> Result<Backup, String> {
             value.get("library").ok_or("the backup has no library")?,
             value.get("settings"),
         ),
-        Some(_) => return Err("made by a newer Veytune".to_owned()),
+        Some(_) => return Err("made by a newer VeyTune".to_owned()),
         None if value.get("subscriptions").is_some() && value.get("history").is_some() => {
             (&value, None)
         }
-        None => return Err("not a Veytune backup".to_owned()),
+        None => return Err("not a VeyTune backup".to_owned()),
     };
     let (mut library, unreadable) = match decode::<LibraryState>(library.to_string().as_bytes()) {
         Decoded::Ok(library) => (library, 0),
         Decoded::Salvaged(library, dropped) => (library, dropped),
-        Decoded::Newer(..) => return Err("made by a newer Veytune".to_owned()),
+        Decoded::Newer(..) => return Err("made by a newer VeyTune".to_owned()),
         Decoded::Broken(error) => return Err(error),
     };
     let skipped = unreadable + remove_invalid(&mut library);

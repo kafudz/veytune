@@ -64,7 +64,7 @@ fn main() -> eframe::Result<()> {
     // anything else unwinds as a real crash.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         eframe::run_native(
-            "Veytune",
+            "VeyTune",
             options,
             Box::new(move |creation_context| {
                 let mut app = app::VeytuneApp::new(creation_context);
@@ -102,8 +102,13 @@ fn egui_viewport() -> eframe::egui::ViewportBuilder {
     eframe::egui::ViewportBuilder::default()
         .with_inner_size([1120.0, 760.0])
         .with_min_inner_size([760.0, 520.0])
-        .with_title("Veytune")
-        // Matches `veytune.desktop`, so docks show the installed icon.
-        .with_app_id("veytune")
+        .with_title("VeyTune")
+        // X11 window managers show this class as the application's name.
+        // Wayland instead matches it to `veytune.desktop` for the icon.
+        .with_app_id(if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            "veytune"
+        } else {
+            "VeyTune"
+        })
         .with_icon(window_icon())
 }

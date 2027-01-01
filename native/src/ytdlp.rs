@@ -471,11 +471,15 @@ impl YtDlp {
 
     /// The current figures as text.
     pub fn diagnostics(&self) -> String {
-        crate::engine::report(
+        let mut text = crate::engine::report(
             self.engine.gate.load(),
             self.engine.downloading.load(Ordering::Relaxed),
             &self.stats(),
-        )
+        );
+        for (task, reason) in self.engine.metrics.last_failures() {
+            text += &format!("last {task} failure: {reason}\n");
+        }
+        text
     }
 
     /// One bounded, counted yt-dlp run.
@@ -498,11 +502,18 @@ impl YtDlp {
         let mut usage = Usage::default();
         let output = self.run_capture_inner(args, timeout, cancel, nice, Some(&mut usage));
         let outcome = match &output {
-            Ok(out) if out.status_success => Outcome::Ok,
+            Ok(out) if out.status_success || only_missing_tabs(&out.stderr) => Outcome::Ok,
             _ if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) => Outcome::Cancelled,
             Err(error) if error.to_string().contains(TIMED_OUT) => Outcome::TimedOut,
             _ => Outcome::Failed,
         };
+        if outcome == Outcome::Failed {
+            let reason = match &output {
+                Ok(out) => failure_reason(&out.stderr),
+                Err(error) => error.to_string(),
+            };
+            self.engine.metrics.failed_because(kind, reason);
+        }
         self.engine.metrics.ran(
             kind,
             Run {
@@ -1631,8 +1642,51 @@ fn parse_progress(line: &str) -> Option<f32> {
     None
 }
 
+/// `--ignore-errors` over several tabs still exits with a failure when a
+/// channel has no Live or Shorts tab. That run read everything there was.
+fn only_missing_tabs(stderr: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(stderr);
+    let mut errors = text.lines().filter(|l| l.starts_with("ERROR")).peekable();
+    errors.peek().is_some() && errors.all(|l| l.contains("does not have a ") && l.ends_with(" tab"))
+}
+
+/// The last error line, short, and without any proxy password.
+fn failure_reason(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text
+        .lines()
+        .rev()
+        .find(|l| l.starts_with("ERROR"))
+        .or_else(|| text.lines().rev().find(|l| !l.trim().is_empty()))
+        .unwrap_or("unknown yt-dlp error");
+    let words: Vec<String> = line
+        .split(' ')
+        .map(|word| match (word.find("://"), word.rfind('@')) {
+            (Some(start), Some(at)) if at > start => {
+                format!("{}***{}", &word[..start + 3], &word[at..])
+            }
+            _ => word.to_owned(),
+        })
+        .collect();
+    words.join(" ").chars().take(160).collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_tab_is_not_a_failure_but_other_errors_are() {
+        use super::{failure_reason, only_missing_tabs};
+        let missing = b"ERROR: [youtube:tab] UCx: This channel does not have a streams tab\n";
+        assert!(only_missing_tabs(missing));
+        let mixed = [&missing[..], b"ERROR: HTTP Error 429: Too Many Requests\n"].concat();
+        assert!(!only_missing_tabs(&mixed));
+        assert!(!only_missing_tabs(b""));
+        assert_eq!(
+            failure_reason(b"ERROR: proxy http://me:secret@host:1 refused"),
+            "ERROR: proxy http://***@host:1 refused"
+        );
+    }
+
     #[test]
     fn a_multi_tab_listing_is_merged_and_flagged() {
         let out = br#"{"webpage_url":"https://www.youtube.com/channel/c/videos","entries":[{"id":"aaaaaaaaaaa","title":"A"},{"id":"bbbbbbbbbbb","title":"B"}]}
