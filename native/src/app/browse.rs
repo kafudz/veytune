@@ -399,19 +399,35 @@ impl VeytuneApp {
             Color32::TRANSPARENT
         };
         let clicked = if collapsed {
-            let mut clicked = false;
-            ui.vertical_centered(|ui| {
-                if ui
-                    .add_sized(
-                        [32.0, 26.0],
-                        egui::Button::new(RichText::new(icon).size(13.0)).fill(fill),
-                    )
-                    .clicked()
-                {
-                    clicked = true;
-                }
-                // Icon-only in compact mode (no text label under the icon).
-            });
+            // Same full-width 28px row (and corner radius) as the
+            // channel rows below, so every card background in icon
+            // mode spans the sidebar evenly instead of small centred
+            // buttons next to full-width channel cards.
+            let (rect, response) = ui.allocate_exact_size(
+                egui::Vec2::new(ui.available_width(), 28.0),
+                egui::Sense::click(),
+            );
+            let painter = ui.painter().clone();
+            if selected || response.hovered() {
+                painter.rect_filled(
+                    rect,
+                    egui::CornerRadius::same(3),
+                    if selected {
+                        theme::p().chip
+                    } else {
+                        theme::p().chip_hover
+                    },
+                );
+            }
+            let font = egui::FontId::proportional(13.0);
+            let icon_galley = painter.layout_no_wrap(icon.to_owned(), font, theme::p().text);
+            painter.galley(
+                rect.center() - icon_galley.size() / 2.0,
+                icon_galley,
+                theme::p().text,
+            );
+            let clicked = response.clicked();
+            response.on_hover_text(label);
             clicked
         } else {
             // Left-aligned row (Button centres its text): custom paint.
@@ -530,11 +546,11 @@ impl VeytuneApp {
             .view_count
             .map(|n| format!("{} views", fmt_compact(n)))
             .unwrap_or_else(|| "views unavailable".to_owned());
-        let age = video.timestamp.map(age_label).unwrap_or_default();
-        let meta = if age.is_empty() {
+        let date = video_date_label(video);
+        let meta = if date.is_empty() {
             views
         } else {
-            format!("{views} · {age}")
+            format!("{views} · {date}")
         };
         ui.label(RichText::new(meta).size(10.0).color(theme::p().text_dim));
         ui.add_space(4.0);
@@ -848,6 +864,7 @@ impl VeytuneApp {
         self.channel_list_receiver = None;
         self.channel_posts = None;
         self.channel_posts_receiver = None;
+        self.request_channel_description(&channel_id);
         self.current_tab = Tab::Channel;
         if self.avatar_url(&channel_id).is_none() {
             let (sender, receiver) = mpsc::channel();
@@ -904,6 +921,18 @@ impl VeytuneApp {
             }
             ui.add_space(6.0);
             ui.label(RichText::new(name.clone()).size(14.0).strong());
+            let description = self
+                .channel_desc
+                .as_ref()
+                .filter(|(id, _)| id == &channel_id)
+                .map(|(_, text)| text.clone())
+                .unwrap_or_default();
+            if !description.trim().is_empty() {
+                let shown: String = description.trim().chars().take(600).collect();
+                ui.add_space(4.0);
+                ui.set_max_width(560.0);
+                ui.label(RichText::new(shown).size(10.0).color(theme::p().text_dim));
+            }
         });
         ui.add_space(12.0);
         ui.horizontal(|ui| {
@@ -1275,8 +1304,36 @@ impl VeytuneApp {
             return;
         }
 
-        // Search results: YouTube-style wide rows.
-        let snapshot = self.videos.clone();
+        // Search results: YouTube-style wide rows, optionally newest-first.
+        let mut sort_newest = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Sort:").size(10.0).color(theme::p().text_dim));
+            if ui
+                .selectable_label(!self.settings.search_sort_newest, "Relevance")
+                .clicked()
+            {
+                self.settings.search_sort_newest = false;
+                if let Err(error) = storage::save_settings(&self.settings) {
+                    eprintln!("veytune: could not save sort preference: {error}");
+                }
+            }
+            if ui
+                .selectable_label(self.settings.search_sort_newest, "Newest first")
+                .clicked()
+            {
+                self.settings.search_sort_newest = true;
+                sort_newest = true;
+                if let Err(error) = storage::save_settings(&self.settings) {
+                    eprintln!("veytune: could not save sort preference: {error}");
+                }
+            }
+            sort_newest |= self.settings.search_sort_newest;
+        });
+        ui.add_space(6.0);
+        let mut snapshot = self.videos.clone();
+        if sort_newest {
+            snapshot.sort_by_key(|v| std::cmp::Reverse(v.timestamp.unwrap_or(i64::MIN)));
+        }
         self.queue_thumbnails(ui.ctx(), &snapshot);
         let mut open_index: Option<usize> = None;
         let mut download_index: Option<usize> = None;

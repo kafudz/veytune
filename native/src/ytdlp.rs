@@ -80,7 +80,8 @@ impl Default for Engine {
 }
 
 /// A channel or list page: its videos and, for a channel, the picture.
-type Listing = (Vec<Video>, Option<String>);
+/// (videos, channel avatar URL, channel description)
+type Listing = (Vec<Video>, Option<String>, Option<String>);
 
 /// Part of the timeout message; also how timeouts are counted.
 const TIMED_OUT: &str = "timed out after";
@@ -101,6 +102,9 @@ struct SearchDump {
     /// Page art of a channel listing: banners and the avatar.
     #[serde(default)]
     thumbnails: Vec<PageImage>,
+    /// The channel's own description (channel listings only).
+    #[serde(default)]
+    description: Option<String>,
 }
 
 /// yt-dlp runs YouTube's JavaScript with QuickJS (`qjs`) and nothing else.
@@ -193,9 +197,10 @@ fn probe_quickjs() -> Option<String> {
 
 /// Joins the one-JSON-document-per-line output of a multi-tab listing.
 /// The flag says whether the Videos tab was among them.
-fn merge_tabs(stdout: &[u8]) -> (Vec<Video>, Option<String>, bool) {
+fn merge_tabs(stdout: &[u8]) -> (Vec<Video>, Option<String>, bool, Option<String>) {
     let mut videos: Vec<Video> = Vec::new();
     let mut avatar = None;
+    let mut description = None;
     let mut has_videos_tab = false;
     for line in stdout.split(|b| *b == b'\n') {
         let Ok(dump) = serde_json::from_slice::<SearchDump>(line) else {
@@ -206,6 +211,12 @@ fn merge_tabs(stdout: &[u8]) -> (Vec<Video>, Option<String>, bool) {
         let is_stream = url.ends_with("/streams");
         has_videos_tab |= url.ends_with("/videos");
         avatar = avatar.or_else(|| pick_avatar(&dump.thumbnails));
+        if description.is_none() {
+            description = dump
+                .description
+                .map(|text| text.trim().to_owned())
+                .filter(|text| !text.is_empty());
+        }
         let limit = if is_short || is_stream { 5 } else { 15 };
         for mut entry in entries_to_videos(dump.entries).into_iter().take(limit) {
             entry.is_short = is_short;
@@ -219,7 +230,7 @@ fn merge_tabs(stdout: &[u8]) -> (Vec<Video>, Option<String>, bool) {
             }
         }
     }
-    (videos, avatar, has_videos_tab)
+    (videos, avatar, has_videos_tab, description)
 }
 
 /// Videos of every document, first occurrence wins.
@@ -274,6 +285,8 @@ struct VideoDump {
     view_count: Option<u64>,
     #[serde(default)]
     timestamp: Option<i64>,
+    #[serde(default)]
+    live_status: Option<String>,
     #[serde(default)]
     chapters: Option<Vec<ChapterDump>>,
     /// Subtitle tracks by language code (full dumps only). Keys are what we
@@ -359,6 +372,7 @@ fn entries_to_videos(entries: Vec<Option<VideoDump>>) -> Vec<Video> {
                 timestamp: entry.timestamp,
                 is_short: false,
                 is_stream: false,
+                live_status: entry.live_status.unwrap_or_default(),
                 chapters: entry
                     .chapters
                     .unwrap_or_default()
@@ -847,7 +861,7 @@ impl YtDlp {
                         last_line(&stderr).unwrap_or("unknown yt-dlp error")
                     );
                 }
-                Ok((merged, None))
+                Ok((merged, None, None))
             },
         )?;
         Ok(listing.0)
@@ -927,7 +941,7 @@ impl YtDlp {
         .to_vec();
         args.extend(["videos", "streams", "shorts"].map(|tab| format!("{base}/{tab}")));
 
-        self.shared(
+        let (videos, avatar, _description) = self.shared(
             "refresh",
             &self.engine.listings,
             &format!("refresh {channel_id}"),
@@ -938,14 +952,11 @@ impl YtDlp {
                 self.list_tabs(&args, cancel)
                     .or_else(|_| self.list_tabs(&args, cancel))
             },
-        )
+        )?;
+        Ok((videos, avatar))
     }
 
-    fn list_tabs(
-        &self,
-        args: &[String],
-        cancel: &AtomicBool,
-    ) -> Result<(Vec<Video>, Option<String>)> {
+    fn list_tabs(&self, args: &[String], cancel: &AtomicBool) -> Result<Listing> {
         if cancel.load(Ordering::Relaxed) {
             bail!("yt-dlp operation cancelled");
         }
@@ -957,7 +968,7 @@ impl YtDlp {
             Some(cancel),
         )?;
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let (videos, avatar, has_videos_tab) = merge_tabs(&output.stdout);
+        let (videos, avatar, has_videos_tab, description) = merge_tabs(&output.stdout);
         // A channel without that tab is empty, not a failure.
         if !has_videos_tab
             && !output.status_success
@@ -968,7 +979,7 @@ impl YtDlp {
                 last_line(&stderr).unwrap_or("unknown yt-dlp error")
             );
         }
-        Ok((videos, avatar))
+        Ok((videos, avatar, description))
     }
 
     /// The channel's picture, for channels a refresh has not covered yet.
@@ -978,6 +989,19 @@ impl YtDlp {
         }
         let url = format!("https://www.youtube.com/channel/{channel_id}/videos");
         Ok(self.flat_list(&url, 1, None)?.1)
+    }
+
+    /// The channel's own "About" description, from its Videos tab dump.
+    pub fn channel_description(
+        &self,
+        channel_id: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Option<String>> {
+        if !is_valid_channel_id(channel_id) {
+            bail!("Invalid channel ID");
+        }
+        let url = format!("https://www.youtube.com/channel/{channel_id}/videos");
+        Ok(self.flat_list(&url, 1, cancel)?.2)
     }
 
     /// Latest videos from a channel page, via one flat yt-dlp invocation
@@ -1038,7 +1062,7 @@ impl YtDlp {
         }
         let url = format!("https://www.youtube.com/channel/{channel_id}/{tab}");
         match self.flat_list(&url, limit.clamp(1, 30), cancel) {
-            Ok((videos, _)) => Ok(videos),
+            Ok((videos, _, _)) => Ok(videos),
             Err(error)
                 if error
                     .to_string()
@@ -1097,12 +1121,16 @@ impl YtDlp {
             );
         }
         if output.stdout.iter().all(u8::is_ascii_whitespace) {
-            return Ok((Vec::new(), None));
+            return Ok((Vec::new(), None, None));
         }
         let dump: SearchDump = serde_json::from_slice(&output.stdout)
             .context("yt-dlp returned invalid JSON for the list")?;
         let avatar = pick_avatar(&dump.thumbnails);
-        Ok((entries_to_videos(dump.entries), avatar))
+        let description = dump
+            .description
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty());
+        Ok((entries_to_videos(dump.entries), avatar, description))
     }
 
     pub fn video_info_with_cancel(
@@ -1185,6 +1213,7 @@ impl YtDlp {
             thumbnail: dump.thumbnail.clone(),
             view_count: dump.view_count,
             timestamp: dump.timestamp,
+            live_status: dump.live_status.clone(),
             chapters: dump.chapters,
             subtitles: dump.subtitles,
         })]);
@@ -1810,7 +1839,7 @@ mod tests {
 null
 {"webpage_url":"https://www.youtube.com/channel/c/shorts","entries":[{"id":"bbbbbbbbbbb","title":"B"},{"id":"ccccccccccc","title":"C"}]}
 "#;
-        let (videos, _, has_videos_tab) = super::merge_tabs(out);
+        let (videos, _, has_videos_tab, _) = super::merge_tabs(out);
         assert!(has_videos_tab);
         let flags: Vec<bool> = videos.iter().map(|v| v.is_short).collect();
         assert_eq!(flags, [false, true, true]);
@@ -1974,7 +2003,7 @@ null
     #[test]
     fn entries_parse_chapters_and_captions() {
         let dump: super::SearchDump = serde_json::from_str(
-            r#"{"entries":[{"id":"dQw4w9WgXcQ","title":"Song","channel_id":"UCtest1234567890","view_count":42,"timestamp":1700000000,"chapters":[{"title":"Intro","start_time":0.0,"end_time":10.5}],"subtitles":{"en":[],"de":[]}}]}"#,
+            r#"{"description":"About this channel","entries":[{"id":"dQw4w9WgXcQ","title":"Song","channel_id":"UCtest1234567890","view_count":42,"timestamp":1700000000,"live_status":"was_live","chapters":[{"title":"Intro","start_time":0.0,"end_time":10.5}],"subtitles":{"en":[],"de":[]}}]}"#,
         )
         .unwrap();
         let videos = entries_to_videos(dump.entries);
@@ -1983,6 +2012,8 @@ null
         assert_eq!(videos[0].chapters[0].title, "Intro");
         assert_eq!(videos[0].caption_languages, ["de", "en"]); // BTreeMap sorts keys
         assert_eq!(videos[0].view_count, Some(42));
+        assert_eq!(videos[0].live_status, "was_live");
+        assert_eq!(dump.description.as_deref(), Some("About this channel"));
     }
 
     #[test]

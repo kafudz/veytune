@@ -55,6 +55,10 @@ pub struct Settings {
     /// to 1..=16; takes effect at restart.
     #[serde(default = "default_worker_threads")]
     pub worker_threads: usize,
+    /// Sort search results newest-first (by upload date) instead of
+    /// YouTube's relevance order.
+    #[serde(default)]
+    pub search_sort_newest: bool,
 }
 
 fn default_worker_threads() -> usize {
@@ -85,6 +89,7 @@ impl Default for Settings {
             theme: default_theme(),
             custom_colors: Default::default(),
             worker_threads: default_worker_threads(),
+            search_sort_newest: false,
         }
     }
 }
@@ -230,6 +235,14 @@ pub fn date_undated(
         .unwrap_or(now_ms);
     for video in fetched {
         if video.published.is_some() || is_cached(&video.video_id) {
+            continue;
+        }
+        // Past streams without a date are filed with the oldest dated
+        // upload like Shorts, not stamped "now" (which displayed a
+        // fabricated today-date). Live/upcoming streams are genuinely
+        // new, so they keep the fetch time.
+        if video.is_stream && video.live_status != "is_live" && video.live_status != "is_upcoming" {
+            video.published = Some(oldest);
             continue;
         }
         let short = short_ids.iter().position(|id| *id == video.video_id);
@@ -641,6 +654,36 @@ mod library_tests {
     }
 
     #[test]
+    fn undated_past_streams_are_not_stamped_as_today() {
+        let mut fetched = vec![
+            FeedVideo {
+                video_id: "a".into(),
+                published: Some(500),
+                ..Default::default()
+            },
+            FeedVideo {
+                video_id: "p1".into(),
+                published: None,
+                is_stream: true,
+                live_status: "was_live".into(),
+                ..Default::default()
+            },
+            FeedVideo {
+                video_id: "u1".into(),
+                published: None,
+                is_stream: true,
+                live_status: "is_upcoming".into(),
+                ..Default::default()
+            },
+        ];
+        date_undated(&[], &mut fetched, &[], 900);
+        // Past stream files with the oldest dated upload (500), not
+        // the fetch time; an upcoming stream genuinely is new.
+        assert_eq!(fetched[1].published, Some(500));
+        assert_eq!(fetched[2].published, Some(900));
+    }
+
+    #[test]
     fn merged_posts_are_newest_first_and_keep_their_date() {
         let post = |id: &str, at: i64, text: &str| CommunityPost {
             post_id: id.into(),
@@ -863,6 +906,7 @@ mod tests {
             id: "UC1".into(),
             name: "A".into(),
             thumbnail: None,
+            description: String::new(),
         });
         data.profiles.push(Profile {
             id: "allChannels".into(),

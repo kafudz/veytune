@@ -26,6 +26,9 @@ pub struct Video {
     /// Listed on the channel's Live (streams) tab.
     #[serde(default)]
     pub is_stream: bool,
+    /// yt-dlp `live_status`: "", "is_live", "is_upcoming" or "was_live".
+    #[serde(default)]
+    pub live_status: String,
     /// Chapters from a full yt-dlp dump (empty for flat search results).
     #[serde(default)]
     pub chapters: Vec<Chapter>,
@@ -152,6 +155,8 @@ pub struct FeedVideo {
     pub is_short: bool,
     #[serde(default)]
     pub is_stream: bool,
+    #[serde(default)]
+    pub live_status: String,
 }
 
 /// Canonical YouTube thumbnail URL for a validated video ID.
@@ -173,6 +178,7 @@ impl From<&Video> for FeedVideo {
             duration: video.duration,
             is_short: video.is_short,
             is_stream: video.is_stream,
+            live_status: video.live_status.clone(),
         }
     }
 }
@@ -191,6 +197,7 @@ impl From<&FeedVideo> for Video {
             timestamp: feed.published.map(|ms| ms / 1000),
             is_short: feed.is_short,
             is_stream: feed.is_stream,
+            live_status: feed.live_status.clone(),
             ..Video::default()
         }
     }
@@ -202,6 +209,9 @@ pub struct Channel {
     pub name: String,
     #[serde(default)]
     pub thumbnail: Option<String>,
+    /// The channel's own description ("About" text), when fetched.
+    #[serde(default)]
+    pub description: String,
 }
 
 /// One played/downloaded video, mirroring the legacy NeDB `history` record
@@ -229,6 +239,16 @@ pub struct HistoryEntry {
 }
 
 impl Video {
+    /// Currently broadcasting (yt-dlp `live_status`).
+    pub fn is_live_now(&self) -> bool {
+        self.live_status == "is_live"
+    }
+
+    /// Scheduled but not started yet.
+    pub fn is_upcoming(&self) -> bool {
+        self.live_status == "is_upcoming"
+    }
+
     pub fn display_url(&self) -> String {
         if !self.url.is_empty() && self.url.starts_with("https://") {
             return self.url.clone();

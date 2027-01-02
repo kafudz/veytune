@@ -236,7 +236,7 @@ impl VeytuneApp {
                     }
                     None => {
                         let galley = painter.layout_no_wrap(
-                            "▶".to_owned(),
+                            "\u{f04b}".to_owned(),
                             egui::FontId::proportional(48.0),
                             theme::p().text_muted,
                         );
@@ -260,7 +260,7 @@ impl VeytuneApp {
                         Color32::from_black_alpha(180),
                     );
                     let galley = painter.layout_no_wrap(
-                        "▶ Now playing in mpv — controls in the bar below".to_owned(),
+                        "\u{f04b} Now playing in mpv — controls in the bar below".to_owned(),
                         egui::FontId::proportional(11.0),
                         Color32::WHITE,
                     );
@@ -284,7 +284,7 @@ impl VeytuneApp {
                     };
                     painter.rect_filled(btn_rect, egui::CornerRadius::same(3), fill);
                     let galley = painter.layout_no_wrap(
-                        "▶ Play".to_owned(),
+                        "\u{f04b} Play".to_owned(),
                         egui::FontId::proportional(13.0),
                         theme::p().text,
                     );
@@ -376,11 +376,12 @@ impl VeytuneApp {
                         if current.channel_id.is_some() {
                             name_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                         }
-                        let sub_meta = match (current.view_count, current.timestamp) {
-                            (Some(v), Some(ts)) => {
-                                format!("{} views · {}", fmt_compact(v), age_label(ts))
+                        let sub_meta = match (current.view_count, video_date_label(&current)) {
+                            (Some(v), d) if d.is_empty() => {
+                                format!("{} views", fmt_compact(v))
                             }
-                            (Some(v), None) => format!("{} views", fmt_compact(v)),
+                            (Some(v), d) => format!("{} views · {d}", fmt_compact(v)),
+                            (None, d) if !d.is_empty() => d,
                             _ => current.duration_label(),
                         };
                         ui.label(RichText::new(sub_meta).size(9.0).color(theme::p().text_dim));
@@ -430,6 +431,35 @@ impl VeytuneApp {
                     });
                 });
                 ui.add_space(12.0);
+                // The channel's "About" description (fetched on open;
+                // shown for every video, streams included).
+                let channel_about = self
+                    .channel_desc
+                    .clone()
+                    .filter(|(id, text)| {
+                        current.channel_id.as_deref() == Some(id.as_str())
+                            && !text.trim().is_empty()
+                    })
+                    .map(|(_, text)| text);
+                if let Some(about) = channel_about {
+                    egui::Frame::default()
+                        .fill(theme::p().chip)
+                        .corner_radius(egui::CornerRadius::same(3))
+                        .inner_margin(egui::Margin::symmetric(12, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(left_w - 24.0);
+                            ui.label(
+                                RichText::new("About this channel")
+                                    .size(10.0)
+                                    .strong()
+                                    .color(theme::p().text),
+                            );
+                            ui.add_space(4.0);
+                            let shown: String = about.trim().chars().take(800).collect();
+                            ui.label(RichText::new(shown).size(10.0).color(theme::p().text_dim));
+                        });
+                    ui.add_space(10.0);
+                }
                 // Chapters/captions card (views + URL text removed by request).
                 if !current.caption_languages.is_empty() {
                     egui::Frame::default()
@@ -582,10 +612,12 @@ impl VeytuneApp {
                                 video.uploader.as_str()
                             };
                             ui.label(RichText::new(channel).size(9.0).color(theme::p().text_dim));
-                            let meta = match (video.view_count, video.timestamp) {
-                                (Some(v), Some(ts)) => {
-                                    format!("{} · {}", fmt_compact(v), age_label(ts))
+                            let meta = match (video.view_count, video_date_label(video)) {
+                                (Some(v), d) if d.is_empty() => {
+                                    format!("{} views", fmt_compact(v))
                                 }
+                                (Some(v), d) => format!("{} · {d}", fmt_compact(v)),
+                                (None, d) if !d.is_empty() => d,
                                 _ => video.duration_label(),
                             };
                             ui.label(RichText::new(meta).size(9.0).color(theme::p().text_dim));

@@ -179,6 +179,26 @@ impl VeytuneApp {
             }
         }
 
+        while let Ok((channel_id, description)) = self.channel_desc_receiver.try_recv() {
+            let text = description.unwrap_or_default();
+            let mut changed = false;
+            if let Some(channel) = self
+                .library
+                .subscriptions
+                .iter_mut()
+                .find(|c| c.id == channel_id)
+            {
+                if !text.trim().is_empty() && channel.description != text {
+                    channel.description = text.clone();
+                    changed = true;
+                }
+            }
+            if changed {
+                self.save_library_best_effort();
+            }
+            self.channel_desc = Some((channel_id, text));
+        }
+
         while let Ok((video_id, result)) = self.comments_receiver.try_recv() {
             if self.comments_for.as_deref() != Some(video_id.as_str()) {
                 continue;

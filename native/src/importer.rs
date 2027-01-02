@@ -540,6 +540,7 @@ pub fn import_from(dir: &Path) -> Result<ImportData> {
                     .get("thumbnail")
                     .and_then(Value::as_str)
                     .map(ToOwned::to_owned),
+                description: String::new(),
             });
         }
         if !profile_id.is_empty() {
@@ -690,6 +691,7 @@ pub fn import_from(dir: &Path) -> Result<ImportData> {
                 videos.push(FeedVideo {
                     is_short: false,
                     is_stream: false,
+                    live_status: String::new(),
                     video_id: video_id.to_owned(),
                     title: str_field(entry, "title").to_owned(),
                     author: str_field(entry, "author").to_owned(),
@@ -920,6 +922,7 @@ fn parse_opml(content: &str) -> Result<Vec<Channel>, String> {
                     id: id.to_owned(),
                     name,
                     thumbnail: None,
+                    description: String::new(),
                 });
             }
         }
@@ -964,6 +967,7 @@ fn parse_csv(content: &str) -> Result<Vec<Channel>, String> {
             id: id.to_owned(),
             name,
             thumbnail: None,
+            description: String::new(),
         });
     }
     if channels.is_empty() {
@@ -988,6 +992,7 @@ fn channel_from_newpipe(item: &Value) -> Option<Channel> {
             .unwrap_or_default()
             .to_owned(),
         thumbnail: None,
+        description: String::new(),
     })
 }
 
@@ -1017,6 +1022,7 @@ fn channels_from_json_value(value: &Value) -> Vec<Channel> {
                     id: id.to_owned(),
                     name: name.to_owned(),
                     thumbnail,
+                    description: String::new(),
                 })
             })
             .collect(),
@@ -1076,6 +1082,7 @@ fn parse_any_format(content: &str, filename: &str) -> Result<Vec<Channel>, Strin
                             .and_then(Value::as_str)
                             .filter(|t| !t.is_empty())
                             .map(str::to_owned),
+                        description: String::new(),
                     });
                 }
             }
@@ -1261,11 +1268,13 @@ mod tests {
                 id: "UCaaaaaaaaaaaaaaaaaaaa".to_owned(),
                 name: "A & B <Test>".to_owned(),
                 thumbnail: Some("https://example.com/a.jpg".to_owned()),
+                description: String::new(),
             },
             Channel {
                 id: "UCbbbbbbbbbbbbbbbbbbbb".to_owned(),
                 name: "Second".to_owned(),
                 thumbnail: None,
+                description: String::new(),
             },
         ];
         // OPML: escaping + parse back.

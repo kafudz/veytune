@@ -771,6 +771,46 @@ pub(super) fn age_label(timestamp_secs: i64) -> String {
     }
 }
 
+/// Absolute calendar date for a Unix-seconds timestamp: "2 Jan 2027"
+/// (UTC), via the shared civil-from-days conversion further down.
+pub(super) fn date_label(timestamp_secs: i64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (year, month, day) = civil_ymd(timestamp_secs.div_euclid(86_400));
+    format!("{day} {} {year}", MONTHS[(month - 1) as usize])
+}
+
+/// The date portion of a video's meta line. Live streams read "LIVE",
+/// upcoming/future-dated ones get their absolute date (an age label
+/// would clamp them to "1 minute ago"), past streams show the date
+/// they streamed, and uploads keep the relative age.
+pub(super) fn video_date_label(video: &Video) -> String {
+    if video.is_live_now() {
+        return "LIVE".to_owned();
+    }
+    let Some(ts) = video.timestamp else {
+        return String::new();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(ts);
+    if video.is_upcoming() || ts > now {
+        let date = date_label(ts);
+        return if video.is_upcoming() || video.is_stream {
+            format!("Upcoming · {date}")
+        } else {
+            date
+        };
+    }
+    if video.is_stream {
+        format!("Streamed {}", date_label(ts))
+    } else {
+        age_label(ts)
+    }
+}
+
 /// Circular channel avatar placeholder: filled circle + initial letter.
 /// Parse mpv's `chapter-list` property.
 pub(super) fn chapters_from(value: &serde_json::Value) -> Vec<(f64, String)> {
@@ -891,8 +931,20 @@ pub(super) fn draw_thumbnail(
             );
         }
     }
-    // Duration badge (bottom-right, YouTube-style).
-    let badge = video.duration_label();
+    // Duration badge (bottom-right, YouTube-style); live/upcoming
+    // streams get a status badge instead of a duration.
+    let badge = if video.is_live_now() {
+        "LIVE".to_owned()
+    } else if video.is_upcoming() {
+        "UPCOMING".to_owned()
+    } else {
+        video.duration_label()
+    };
+    let badge_bg = if video.is_live_now() {
+        Color32::from_rgb(204, 0, 0)
+    } else {
+        Color32::from_black_alpha(200)
+    };
     if badge != "Duration unavailable" {
         let galley =
             painter.layout_no_wrap(badge, egui::FontId::proportional(10.0), Color32::WHITE);
@@ -903,11 +955,7 @@ pub(super) fn draw_thumbnail(
             ),
             galley.size() + egui::Vec2::new(8.0, 3.0),
         );
-        painter.rect_filled(
-            badge_rect,
-            egui::CornerRadius::same(3),
-            Color32::from_black_alpha(200),
-        );
+        painter.rect_filled(badge_rect, egui::CornerRadius::same(3), badge_bg);
         painter.galley(
             badge_rect.center() - galley.size() / 2.0,
             galley,
@@ -952,8 +1000,9 @@ pub(super) fn draw_video_card(
                 if let Some(views) = video.view_count {
                     meta = format!("{} views", fmt_compact(views));
                 }
-                if let Some(ts) = video.timestamp {
-                    meta.push_str(&format!(" · {}", age_label(ts)));
+                let date = video_date_label(video);
+                if !date.is_empty() {
+                    meta.push_str(&format!(" · {date}"));
                 }
                 ui.label(RichText::new(meta).size(9.5).color(theme::p().text_dim));
             });
@@ -1129,6 +1178,10 @@ pub struct VeytuneApp {
     dearrow_state: Option<(String, crate::dearrow::Branding)>,
     comments_sender: Sender<(String, Result<Vec<crate::model::Comment>, String>)>,
     comments_receiver: Receiver<(String, Result<Vec<crate::model::Comment>, String>)>,
+    channel_desc_sender: Sender<(String, Option<String>)>,
+    channel_desc_receiver: Receiver<(String, Option<String>)>,
+    /// `(channel_id, description)` last fetched/shown ("" = none known).
+    channel_desc: Option<(String, String)>,
     /// Channels still to read in the running posts refresh, one job at a
     /// time so searches can run in between.
     posts_queue: std::collections::VecDeque<String>,
@@ -1217,9 +1270,9 @@ impl HeaderImage {
     }
 }
 
-/// Civil date (`YYYY-MM-DD`) for a count of days since 1970-01-01
+/// `(year, month, day)` for a count of days since 1970-01-01
 /// (Howard Hinnant's civil_from_days algorithm).
-fn civil_from_days(days_since_epoch: i64) -> String {
+fn civil_ymd(days_since_epoch: i64) -> (i64, i64, i64) {
     let z = days_since_epoch + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;
@@ -1232,6 +1285,12 @@ fn civil_from_days(days_since_epoch: i64) -> String {
     if month <= 2 {
         year += 1;
     }
+    (year, month, day)
+}
+
+/// Civil date (`YYYY-MM-DD`) for a count of days since 1970-01-01.
+fn civil_from_days(days_since_epoch: i64) -> String {
+    let (year, month, day) = civil_ymd(days_since_epoch);
     format!("{year:04}-{month:02}-{day:02}")
 }
 
@@ -1520,6 +1579,7 @@ impl VeytuneApp {
         let (thumb_tx, thumb_rx) = mpsc::channel();
         let (dearrow_tx, dearrow_rx) = mpsc::channel();
         let (comments_tx, comments_rx) = mpsc::channel();
+        let (channel_desc_tx, channel_desc_rx) = mpsc::channel();
         let download_directory_edit = settings.download_directory.clone();
         let invidious_instance_edit = settings.invidious_instance.clone();
         let (download_sender, download_receiver) = mpsc::channel();
@@ -1626,6 +1686,9 @@ impl VeytuneApp {
             dearrow_state: None,
             comments_sender: comments_tx,
             comments_receiver: comments_rx,
+            channel_desc_sender: channel_desc_tx,
+            channel_desc_receiver: channel_desc_rx,
+            channel_desc: None,
             posts_queue: std::collections::VecDeque::new(),
             posts_receiver: None,
             posts_requested: false,
@@ -2018,6 +2081,7 @@ impl VeytuneApp {
             id: channel_id.clone(),
             name,
             thumbnail: None,
+            description: String::new(),
         };
         if self.library.subscribe(channel) {
             self.library
@@ -2340,7 +2404,45 @@ impl VeytuneApp {
                 let _ = sender.send((video_id, branding));
             });
         }
+        if let Some(channel_id) = &video.channel_id {
+            self.request_channel_description(channel_id);
+        }
         self.play_video(&video);
+    }
+
+    /// Fetch (once per channel per session) and show the channel's
+    /// "About" description, e.g. under the player on the Watch page.
+    /// A subscribed channel's stored description is used directly and
+    /// refreshed results are persisted back to the subscription.
+    pub(super) fn request_channel_description(&mut self, channel_id: &str) {
+        if channel_id.trim().is_empty() {
+            return;
+        }
+        if self
+            .channel_desc
+            .as_ref()
+            .is_some_and(|(id, _)| id == channel_id)
+        {
+            return;
+        }
+        if let Some(stored) = self
+            .library
+            .subscriptions
+            .iter()
+            .find(|c| c.id == channel_id)
+            .map(|c| c.description.clone())
+            .filter(|text| !text.trim().is_empty())
+        {
+            self.channel_desc = Some((channel_id.to_owned(), stored));
+            return;
+        }
+        let sender = self.channel_desc_sender.clone();
+        let ytdlp = self.ytdlp.clone();
+        let channel_id = channel_id.to_owned();
+        self.workers.spawn(move || {
+            let description = ytdlp.channel_description(&channel_id, None).ok().flatten();
+            let _ = sender.send((channel_id, description));
+        });
     }
 
     /// Stop loading comments nobody is waiting for.
@@ -2461,6 +2563,37 @@ mod tests {
         assert_eq!(civil_from_days(0), "1970-01-01");
         assert_eq!(civil_from_days(20_000), "2024-10-04");
         assert_eq!(civil_from_days(19_782), "2024-02-29");
+    }
+
+    #[test]
+    fn video_date_labels_cover_streams_and_future_dates() {
+        use super::{date_label, video_date_label};
+        assert_eq!(date_label(0), "1 Jan 1970");
+        assert_eq!(date_label(1_700_000_000), "14 Nov 2023");
+        let video = |timestamp, is_stream, live_status: &str| crate::model::Video {
+            timestamp,
+            is_stream,
+            live_status: live_status.to_owned(),
+            ..Default::default()
+        };
+        // Past stream: absolute streamed date.
+        assert_eq!(
+            video_date_label(&video(Some(1_700_000_000), true, "was_live")),
+            "Streamed 14 Nov 2023"
+        );
+        // Currently live: LIVE regardless of the (start) timestamp.
+        assert_eq!(
+            video_date_label(&video(Some(1_700_000_000), true, "is_live")),
+            "LIVE"
+        );
+        // Upcoming: absolute date, never a clamped "1 minute ago".
+        assert_eq!(
+            video_date_label(&video(Some(4_102_444_800), true, "is_upcoming")),
+            "Upcoming · 1 Jan 2100"
+        );
+        // Plain upload keeps the relative age; undated stays empty.
+        assert!(video_date_label(&video(Some(1_700_000_000), false, "")).ends_with("ago"));
+        assert_eq!(video_date_label(&video(None, true, "was_live")), "");
     }
 
     #[test]

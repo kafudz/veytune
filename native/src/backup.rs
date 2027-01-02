@@ -141,6 +141,7 @@ mod tests {
             id: id.to_owned(),
             name: id.to_owned(),
             thumbnail: None,
+            description: String::new(),
         }
     }
 

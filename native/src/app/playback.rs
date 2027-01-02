@@ -4,6 +4,21 @@
 use super::*;
 use crate::playstate::Phase;
 
+/// Player-toolbar icons from the bundled Nerd Font (FontAwesome
+/// codepoints, same set as the sidebar): play/pause/stop, seek-back /
+/// seek-forward (with the 10s suffix in the label), loop, fullscreen
+/// expand/compress, picture-in-picture, and camera.
+const ICON_PLAY: &str = "\u{f04b}";
+const ICON_PAUSE: &str = "\u{f04c}";
+const ICON_STOP: &str = "\u{f04d}";
+const ICON_BACKWARD: &str = "\u{f04a}";
+const ICON_FORWARD: &str = "\u{f051}";
+const ICON_LOOP: &str = "\u{f01e}";
+const ICON_EXPAND: &str = "\u{f065}";
+const ICON_COMPRESS: &str = "\u{f066}";
+const ICON_PIP: &str = "\u{f03e}";
+const ICON_CAMERA: &str = "\u{f030}";
+
 /// Quality-menu choices: persisted `quality_override` value → button label.
 const QUALITY_CHOICES: [(&str, &str); 9] = [
     ("auto", "Auto"),
@@ -503,18 +518,24 @@ impl VeytuneApp {
             ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 4.0);
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(false, |ui| {
-                    ui.add_sized([34.0, 28.0], egui::Button::new("▶"));
-                    ui.add_sized([34.0, 28.0], egui::Button::new("⏹"));
-                    ui.add_sized([34.0, 24.0], egui::Button::new("‹10").small());
-                    ui.add_sized([34.0, 24.0], egui::Button::new("10›").small());
+                    ui.add_sized([34.0, 28.0], egui::Button::new(ICON_PLAY));
+                    ui.add_sized([34.0, 28.0], egui::Button::new(ICON_STOP));
+                    ui.add_sized(
+                        [34.0, 24.0],
+                        egui::Button::new(format!("{ICON_BACKWARD}10")).small(),
+                    );
+                    ui.add_sized(
+                        [34.0, 24.0],
+                        egui::Button::new(format!("{ICON_FORWARD}10")).small(),
+                    );
                     ui.add_sized([34.0, 24.0], egui::Button::new("1x").small());
                     ui.add_sized([34.0, 24.0], egui::Button::new("CC").small());
                     ui.add_sized(
                         [34.0, 24.0],
-                        egui::Button::new(RichText::new("↻").size(11.0)).small(),
+                        egui::Button::new(RichText::new(ICON_LOOP).size(11.0)).small(),
                     );
-                    ui.add_sized([34.0, 24.0], egui::Button::new("⛶").small());
-                    ui.add_sized([34.0, 24.0], egui::Button::new("\u{f030}").small());
+                    ui.add_sized([34.0, 24.0], egui::Button::new(ICON_EXPAND).small());
+                    ui.add_sized([34.0, 24.0], egui::Button::new(ICON_CAMERA).small());
                     ui.add_sized(
                         [34.0, 24.0],
                         egui::Button::new(RichText::new(quality_label).size(9.0).strong()).small(),
@@ -543,38 +564,56 @@ impl VeytuneApp {
             if ui
                 .add_sized(
                     [34.0, 28.0],
-                    egui::Button::new(if session.paused { "▶" } else { "⏸" }),
+                    egui::Button::new(if session.paused {
+                        ICON_PLAY
+                    } else {
+                        ICON_PAUSE
+                    }),
                 )
+                .on_hover_text(if session.paused { "Play" } else { "Pause" })
                 .clicked()
             {
                 session.handle.set_pause(!session.paused);
             }
-            if ui.add_sized([34.0, 28.0], egui::Button::new("⏹")).clicked() {
+            if ui
+                .add_sized([34.0, 28.0], egui::Button::new(ICON_STOP))
+                .on_hover_text("Stop")
+                .clicked()
+            {
                 stop_clicked = true;
             }
             if embed_present
                 && ui
                     .add_sized(
                         [34.0, 28.0],
-                        egui::Button::new(RichText::new("▣").size(11.0)).fill(if pip_active {
+                        egui::Button::new(RichText::new(ICON_PIP).size(11.0)).fill(if pip_active {
                             theme::p().accent
                         } else {
                             Color32::TRANSPARENT
                         }),
                     )
+                    .on_hover_text("Picture-in-picture")
                     .clicked()
             {
                 pip_toggle = true;
             }
             // (single toolbar row: transport + skip/speed/loop/fullscreen/quality)
             if ui
-                .add_sized([34.0, 24.0], egui::Button::new("‹10").small())
+                .add_sized(
+                    [34.0, 24.0],
+                    egui::Button::new(format!("{ICON_BACKWARD}10")).small(),
+                )
+                .on_hover_text("Back 10 seconds")
                 .clicked()
             {
                 session.handle.seek_relative(-10.0);
             }
             if ui
-                .add_sized([34.0, 24.0], egui::Button::new("10›").small())
+                .add_sized(
+                    [34.0, 24.0],
+                    egui::Button::new(format!("{ICON_FORWARD}10")).small(),
+                )
+                .on_hover_text("Forward 10 seconds")
                 .clicked()
             {
                 session.handle.seek_relative(10.0);
@@ -595,19 +634,32 @@ impl VeytuneApp {
                 session.speed = next;
                 session.handle.set_speed(next);
             }
-            let loop_btn = egui::Button::new(RichText::new("↻").size(11.0))
+            let loop_btn = egui::Button::new(RichText::new(ICON_LOOP).size(11.0))
                 .fill(if session.loop_on {
                     theme::p().accent
                 } else {
                     theme::p().chip
                 })
                 .small();
-            if ui.add_sized([34.0, 24.0], loop_btn).clicked() {
+            if ui
+                .add_sized([34.0, 24.0], loop_btn)
+                .on_hover_text("Loop")
+                .clicked()
+            {
                 session.loop_on = !session.loop_on;
                 session.handle.set_loop(session.loop_on);
             }
             if ui
-                .add_sized([34.0, 24.0], egui::Button::new("⛶").small())
+                .add_sized(
+                    [34.0, 24.0],
+                    egui::Button::new(if session.fullscreen {
+                        ICON_COMPRESS
+                    } else {
+                        ICON_EXPAND
+                    })
+                    .small(),
+                )
+                .on_hover_text("Fullscreen")
                 .clicked()
             {
                 fullscreen_toggle = true;
@@ -615,7 +667,7 @@ impl VeytuneApp {
             if ui
                 .add_sized(
                     [34.0, 24.0],
-                    egui::Button::new("\u{f030}")
+                    egui::Button::new(ICON_CAMERA)
                         .small()
                         .fill(if screenshot_open {
                             theme::p().accent
@@ -783,36 +835,54 @@ impl VeytuneApp {
             if ui
                 .add_sized(
                     [28.0, 22.0],
-                    egui::Button::new(if session.paused { "▶" } else { "⏸" }),
+                    egui::Button::new(if session.paused {
+                        ICON_PLAY
+                    } else {
+                        ICON_PAUSE
+                    }),
                 )
+                .on_hover_text(if session.paused { "Play" } else { "Pause" })
                 .clicked()
             {
                 session.handle.set_pause(!session.paused);
             }
-            if ui.add_sized([28.0, 22.0], egui::Button::new("⏹")).clicked() {
+            if ui
+                .add_sized([28.0, 22.0], egui::Button::new(ICON_STOP))
+                .on_hover_text("Stop")
+                .clicked()
+            {
                 stop_clicked = true;
             }
             if ui
                 .add_sized(
                     [28.0, 22.0],
-                    egui::Button::new(RichText::new("▣").size(11.0)).fill(if pip_active {
+                    egui::Button::new(RichText::new(ICON_PIP).size(11.0)).fill(if pip_active {
                         theme::p().accent
                     } else {
                         Color32::TRANSPARENT
                     }),
                 )
+                .on_hover_text("Picture-in-picture")
                 .clicked()
             {
                 pip_toggle = true;
             }
             if ui
-                .add_sized([28.0, 22.0], egui::Button::new("‹10").small())
+                .add_sized(
+                    [28.0, 22.0],
+                    egui::Button::new(format!("{ICON_BACKWARD}10")).small(),
+                )
+                .on_hover_text("Back 10 seconds")
                 .clicked()
             {
                 session.handle.seek_relative(-10.0);
             }
             if ui
-                .add_sized([28.0, 22.0], egui::Button::new("10›").small())
+                .add_sized(
+                    [28.0, 22.0],
+                    egui::Button::new(format!("{ICON_FORWARD}10")).small(),
+                )
+                .on_hover_text("Forward 10 seconds")
                 .clicked()
             {
                 session.handle.seek_relative(10.0);
@@ -870,7 +940,16 @@ impl VeytuneApp {
                 quality_toggle = true;
             }
             if ui
-                .add_sized([28.0, 22.0], egui::Button::new("⛶").small())
+                .add_sized(
+                    [28.0, 22.0],
+                    egui::Button::new(if session.fullscreen {
+                        ICON_COMPRESS
+                    } else {
+                        ICON_EXPAND
+                    })
+                    .small(),
+                )
+                .on_hover_text("Fullscreen")
                 .clicked()
             {
                 fullscreen_toggle = true;
