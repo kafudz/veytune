@@ -179,7 +179,7 @@ impl VeytuneApp {
             }
         }
 
-        while let Ok((channel_id, description)) = self.channel_desc_receiver.try_recv() {
+        while let Ok((channel_id, description, followers)) = self.channel_desc_receiver.try_recv() {
             let text = description.unwrap_or_default();
             let mut changed = false;
             if let Some(channel) = self
@@ -196,7 +196,52 @@ impl VeytuneApp {
             if changed {
                 self.save_library_best_effort();
             }
-            self.channel_desc = Some((channel_id, text));
+            self.channel_desc = Some((channel_id, text, followers));
+        }
+
+        while let Ok((channel_id, latest)) = self.watch_latest_receiver.try_recv() {
+            if let Some(video) = latest {
+                self.watch_latest = Some((channel_id, video));
+            }
+        }
+
+        if let Some((tab, receiver)) = &self.channel_playlist_receiver {
+            let tab = *tab;
+            match receiver.try_recv() {
+                Ok((channel_id, result)) => {
+                    self.channel_playlist_receiver = None;
+                    let shown = self.channel_page.as_ref().map(|(id, _)| id.clone());
+                    if shown == Some(channel_id) {
+                        let playlists = result.unwrap_or_else(|error| {
+                            self.error_message = Some(error);
+                            Vec::new()
+                        });
+                        if tab == ChannelTab::Podcasts {
+                            self.channel_podcasts = Some(playlists);
+                        } else {
+                            self.channel_playlists = Some(playlists);
+                        }
+                    }
+                }
+                Err(TryRecvError::Disconnected) => self.channel_playlist_receiver = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+
+        if let Some(receiver) = &self.remote_playlist_receiver {
+            match receiver.try_recv() {
+                Ok((_id, title, result)) => {
+                    self.remote_playlist_receiver = None;
+                    match result {
+                        Ok(videos) => {
+                            self.remote_playlist = Some(RemotePlaylist { title, videos });
+                        }
+                        Err(error) => self.error_message = Some(error),
+                    }
+                }
+                Err(TryRecvError::Disconnected) => self.remote_playlist_receiver = None,
+                Err(TryRecvError::Empty) => {}
+            }
         }
 
         while let Ok((video_id, result)) = self.comments_receiver.try_recv() {

@@ -931,6 +931,11 @@ impl VeytuneApp {
         self.channel_tab = ChannelTab::Videos;
         self.channel_shorts = None;
         self.channel_live = None;
+        self.channel_podcasts = None;
+        self.channel_playlists = None;
+        self.channel_playlist_receiver = None;
+        self.remote_playlist = None;
+        self.remote_playlist_receiver = None;
         self.channel_list_receiver = None;
         self.channel_posts = None;
         self.channel_posts_receiver = None;
@@ -994,8 +999,8 @@ impl VeytuneApp {
             let description = self
                 .channel_desc
                 .as_ref()
-                .filter(|(id, _)| id == &channel_id)
-                .map(|(_, text)| text.clone())
+                .filter(|(id, _, _)| id == &channel_id)
+                .map(|(_, text, _)| text.clone())
                 .unwrap_or_default();
             if !description.trim().is_empty() {
                 let shown: String = description.trim().chars().take(600).collect();
@@ -1010,7 +1015,10 @@ impl VeytuneApp {
                 (ChannelTab::Videos, "Videos"),
                 (ChannelTab::Shorts, "Shorts"),
                 (ChannelTab::Live, "Live"),
+                (ChannelTab::Podcasts, "Podcasts"),
+                (ChannelTab::Playlists, "Playlists"),
                 (ChannelTab::Posts, "Posts"),
+                (ChannelTab::About, "About"),
             ] {
                 ui.selectable_value(&mut self.channel_tab, tab, label);
             }
@@ -1018,6 +1026,10 @@ impl VeytuneApp {
         ui.add_space(8.0);
         match self.channel_tab {
             ChannelTab::Posts => self.draw_channel_posts(ui, &channel_id),
+            ChannelTab::Podcasts | ChannelTab::Playlists => {
+                self.draw_channel_playlists(ui, &channel_id, self.channel_tab)
+            }
+            ChannelTab::About => self.draw_channel_about(ui, &channel_id),
             tab => self.draw_channel_videos(ui, &channel_id, tab),
         }
         if back {
@@ -1040,6 +1052,7 @@ impl VeytuneApp {
     }
 
     fn draw_channel_videos(&mut self, ui: &mut egui::Ui, channel_id: &str, tab: ChannelTab) {
+        self.remote_playlist = None;
         let videos = match tab {
             ChannelTab::Shorts => self.channel_shorts.clone(),
             ChannelTab::Live => self.channel_live.clone(),
@@ -1093,7 +1106,157 @@ impl VeytuneApp {
         });
     }
 
+    fn load_channel_playlists(&mut self, channel_id: String, tab: ChannelTab) {
+        let (sender, receiver) = mpsc::channel();
+        self.channel_playlist_receiver = Some((tab, receiver));
+        let ytdlp = self.ytdlp.clone();
+        let cancel = self.channel_cancel.clone();
+        let tab_name = if tab == ChannelTab::Podcasts {
+            "podcasts"
+        } else {
+            "playlists"
+        };
+        self.workers.spawn(move || {
+            let result = ytdlp
+                .channel_playlists(&channel_id, tab_name, 30, Some(&cancel))
+                .map_err(|e| e.to_string());
+            let _ = sender.send((channel_id, result));
+        });
+    }
+
+    fn open_remote_playlist(&mut self, playlist: crate::ytdlp::ChannelPlaylist) {
+        let (sender, receiver) = mpsc::channel();
+        self.remote_playlist_receiver = Some(receiver);
+        let ytdlp = self.ytdlp.clone();
+        let cancel = self.channel_cancel.clone();
+        let id = playlist.id.clone();
+        let title = playlist.title.clone();
+        self.workers.spawn(move || {
+            let result = ytdlp
+                .playlist_videos(&id, 30, Some(&cancel))
+                .map_err(|e| e.to_string());
+            let _ = sender.send((id, title, result));
+        });
+    }
+
+    fn draw_channel_playlists(&mut self, ui: &mut egui::Ui, channel_id: &str, tab: ChannelTab) {
+        // An opened playlist replaces the tab listing until backed out.
+        if let Some(remote) = self.remote_playlist.clone() {
+            if ui.small_button("← Back to playlists").clicked() {
+                self.remote_playlist = None;
+                return;
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new(remote.title.clone()).size(13.0).strong());
+            ui.add_space(8.0);
+            if remote.videos.is_empty() {
+                ui.label("Nothing found in this playlist.");
+                return;
+            }
+            let videos = remote.videos.clone();
+            if let Some(video) = self.draw_video_grid(ui, &videos) {
+                self.open_watch(video, videos);
+            }
+            return;
+        }
+        if self.remote_playlist_receiver.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Loading playlist…");
+            });
+            return;
+        }
+        let list = match tab {
+            ChannelTab::Podcasts => self.channel_podcasts.clone(),
+            _ => self.channel_playlists.clone(),
+        };
+        let Some(list) = list else {
+            if self.channel_playlist_receiver.is_none() {
+                self.load_channel_playlists(channel_id.to_owned(), tab);
+            }
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Loading…");
+            });
+            return;
+        };
+        if list.is_empty() {
+            ui.label(if tab == ChannelTab::Podcasts {
+                "This channel has no podcasts."
+            } else {
+                "This channel has no playlists."
+            });
+            return;
+        }
+        let thumb_reqs: Vec<(String, String)> = list
+            .iter()
+            .filter_map(|p| p.thumbnail.clone().map(|url| (p.id.clone(), url)))
+            .collect();
+        self.request_thumbnails(ui.ctx(), &thumb_reqs);
+        let mut clicked: Option<crate::ytdlp::ChannelPlaylist> = None;
+        for playlist in &list {
+            ui.horizontal(|ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::Vec2::new(180.0, 101.0), egui::Sense::click());
+                let painter = ui.painter().clone();
+                painter.rect_filled(rect, egui::CornerRadius::same(3), theme::p().placeholder);
+                if let Some((texture, size)) = self.thumbnails.get(&playlist.id) {
+                    painter.image(texture.id(), rect, cover_uv(*size, rect), Color32::WHITE);
+                }
+                if response.clicked() {
+                    clicked = Some(playlist.clone());
+                }
+                ui.add_space(10.0);
+                let title_resp = ui.add(
+                    egui::Label::new(RichText::new(playlist.title.as_str()).size(11.5).strong())
+                        .sense(egui::Sense::click()),
+                );
+                if title_resp.clicked() {
+                    clicked = Some(playlist.clone());
+                }
+            });
+            ui.add_space(10.0);
+        }
+        if let Some(playlist) = clicked {
+            self.open_remote_playlist(playlist);
+        }
+    }
+
+    fn draw_channel_about(&mut self, ui: &mut egui::Ui, channel_id: &str) {
+        self.remote_playlist = None;
+        self.request_channel_description(channel_id);
+        let (description, followers) = match &self.channel_desc {
+            Some((id, text, count)) if id == channel_id => (text.clone(), *count),
+            _ => (String::new(), None),
+        };
+        let known = self
+            .channel_desc
+            .as_ref()
+            .is_some_and(|(id, _, _)| id == channel_id);
+        if let Some(count) = followers {
+            ui.label(
+                RichText::new(format!("{} subscribers", fmt_compact(count)))
+                    .size(11.0)
+                    .strong(),
+            );
+            ui.add_space(8.0);
+        }
+        if description.trim().is_empty() {
+            if known {
+                ui.label("This channel has no description.");
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Loading…");
+                });
+            }
+        } else {
+            ui.label(RichText::new(description.trim()).size(11.0));
+        }
+    }
+
     fn draw_channel_posts(&mut self, ui: &mut egui::Ui, channel_id: &str) {
+        self.remote_playlist = None;
         match self.channel_posts.clone() {
             None => {
                 if self.channel_posts_receiver.is_none() {

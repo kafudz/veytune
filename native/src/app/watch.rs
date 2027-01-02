@@ -60,6 +60,14 @@ impl VeytuneApp {
             .cloned()
             .collect();
         self.queue_thumbnails(ui.ctx(), &queue[..queue.len().min(100)]);
+        // Thumbnail for the latest-posting card below the player.
+        if let Some((_, latest)) = self
+            .watch_latest
+            .clone()
+            .filter(|(id, _)| current.channel_id.as_deref() == Some(id.as_str()))
+        {
+            self.queue_thumbnails(ui.ctx(), std::slice::from_ref(&latest));
+        }
 
         let playing_this = self
             .player
@@ -92,6 +100,7 @@ impl VeytuneApp {
         let mut toggle_subscribe = false;
         let mut open_channel_requested: Option<(String, String)> = None;
         let mut open_id: Option<String> = None;
+        let mut open_latest: Option<Video> = None;
         let mut caption_pick: Option<String> = None;
         let mut load_comments_clicked = false;
         let mut player_actions: Option<PlayerActions> = None;
@@ -431,32 +440,66 @@ impl VeytuneApp {
                     });
                 });
                 ui.add_space(12.0);
-                // The channel's "About" description (fetched on open;
-                // shown for every video, streams included).
-                let channel_about = self
-                    .channel_desc
+                // The channel owner's newest posting (replaces the old
+                // About-this-channel card). Clicking it opens that video.
+                let latest_video = self
+                    .watch_latest
                     .clone()
-                    .filter(|(id, text)| {
-                        current.channel_id.as_deref() == Some(id.as_str())
-                            && !text.trim().is_empty()
-                    })
-                    .map(|(_, text)| text);
-                if let Some(about) = channel_about {
+                    .filter(|(id, _)| current.channel_id.as_deref() == Some(id.as_str()))
+                    .map(|(_, video)| video);
+                if let Some(latest) = latest_video {
                     egui::Frame::default()
                         .fill(theme::p().chip)
                         .corner_radius(egui::CornerRadius::same(3))
                         .inner_margin(egui::Margin::symmetric(12, 10))
                         .show(ui, |ui| {
                             ui.set_width(left_w - 24.0);
+                            let channel_name = if current.uploader.is_empty() {
+                                "this channel"
+                            } else {
+                                current.uploader.as_str()
+                            };
                             ui.label(
-                                RichText::new("About this channel")
+                                RichText::new(format!("Latest from {channel_name}"))
                                     .size(10.0)
                                     .strong()
                                     .color(theme::p().text),
                             );
-                            ui.add_space(4.0);
-                            let shown: String = about.trim().chars().take(800).collect();
-                            ui.label(RichText::new(shown).size(10.0).color(theme::p().text_dim));
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                let texture = self.thumbnails.get(&latest.id).map(|(h, s)| (h, *s));
+                                if draw_thumbnail(ui, &latest, texture, 140.0) {
+                                    open_latest = Some(latest.clone());
+                                }
+                                ui.add_space(8.0);
+                                ui.vertical(|ui| {
+                                    let resp = ui.add(
+                                        egui::Label::new(
+                                            RichText::new(latest.title.as_str())
+                                                .size(11.0)
+                                                .strong(),
+                                        )
+                                        .sense(egui::Sense::click()),
+                                    );
+                                    if resp.clicked() {
+                                        open_latest = Some(latest.clone());
+                                    }
+                                    let date = video_date_label(&latest);
+                                    let meta = match (latest.view_count, date.is_empty()) {
+                                        (Some(v), true) => {
+                                            format!("{} views", fmt_compact(v))
+                                        }
+                                        (Some(v), false) => {
+                                            format!("{} views · {date}", fmt_compact(v))
+                                        }
+                                        (None, false) => date,
+                                        _ => latest.duration_label(),
+                                    };
+                                    ui.label(
+                                        RichText::new(meta).size(9.0).color(theme::p().text_dim),
+                                    );
+                                });
+                            });
                         });
                     ui.add_space(10.0);
                 }
@@ -874,6 +917,13 @@ impl VeytuneApp {
             if let Some(next) = queue.iter().find(|v| v.id == id).cloned() {
                 let q = self.watch_queue.clone();
                 self.open_watch(next, q);
+            }
+        }
+        if let Some(latest) = open_latest {
+            let current = self.watch.as_ref().map(|w| w.id.clone());
+            if current.as_deref() != Some(latest.id.as_str()) {
+                let q = self.watch_queue.clone();
+                self.open_watch(latest, q);
             }
         }
     }

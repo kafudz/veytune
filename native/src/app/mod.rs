@@ -28,6 +28,9 @@ use std::{
 };
 
 type ChannelReceiver = Receiver<(String, Result<Vec<Video>, String>)>;
+type ChannelPlaylistReceiver =
+    Receiver<(String, Result<Vec<crate::ytdlp::ChannelPlaylist>, String>)>;
+type RemotePlaylistReceiver = Receiver<(String, String, Result<Vec<Video>, String>)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
@@ -104,7 +107,17 @@ enum ChannelTab {
     Videos,
     Shorts,
     Live,
+    Podcasts,
+    Playlists,
     Posts,
+    About,
+}
+
+/// A podcast/playlist opened from a channel tab, with its videos.
+#[derive(Clone)]
+struct RemotePlaylist {
+    title: String,
+    videos: Vec<Video>,
 }
 
 /// "+ List" playlist picker pop-up state.
@@ -1145,6 +1158,13 @@ pub struct VeytuneApp {
     channel_shorts: Option<Vec<Video>>,
     channel_live: Option<Vec<Video>>,
     channel_list_receiver: Option<(ChannelTab, ChannelReceiver)>,
+    /// Podcast/playlist listings of the open channel, loaded on demand.
+    channel_podcasts: Option<Vec<crate::ytdlp::ChannelPlaylist>>,
+    channel_playlists: Option<Vec<crate::ytdlp::ChannelPlaylist>>,
+    channel_playlist_receiver: Option<(ChannelTab, ChannelPlaylistReceiver)>,
+    /// Playlist opened from a channel tab, shown in place of the tab.
+    remote_playlist: Option<RemotePlaylist>,
+    remote_playlist_receiver: Option<RemotePlaylistReceiver>,
     channel_posts: Option<Result<Vec<crate::model::CommunityPost>, String>>,
     channel_posts_receiver: Option<Receiver<crate::posts::PostsReply>>,
     /// Channel pictures learnt this session, by channel ID.
@@ -1180,10 +1200,15 @@ pub struct VeytuneApp {
     dearrow_state: Option<(String, crate::dearrow::Branding)>,
     comments_sender: Sender<(String, Result<Vec<crate::model::Comment>, String>)>,
     comments_receiver: Receiver<(String, Result<Vec<crate::model::Comment>, String>)>,
-    channel_desc_sender: Sender<(String, Option<String>)>,
-    channel_desc_receiver: Receiver<(String, Option<String>)>,
-    /// `(channel_id, description)` last fetched/shown ("" = none known).
-    channel_desc: Option<(String, String)>,
+    channel_desc_sender: Sender<(String, Option<String>, Option<u64>)>,
+    channel_desc_receiver: Receiver<(String, Option<String>, Option<u64>)>,
+    /// `(channel_id, description, subscribers)` last fetched/shown
+    /// (empty description = none known).
+    channel_desc: Option<(String, String, Option<u64>)>,
+    watch_latest_sender: Sender<(String, Option<Video>)>,
+    watch_latest_receiver: Receiver<(String, Option<Video>)>,
+    /// `(channel_id, newest video)` for the Watch page latest card.
+    watch_latest: Option<(String, Video)>,
     /// Channels still to read in the running posts refresh, one job at a
     /// time so searches can run in between.
     posts_queue: std::collections::VecDeque<String>,
@@ -1583,6 +1608,7 @@ impl VeytuneApp {
         let (dearrow_tx, dearrow_rx) = mpsc::channel();
         let (comments_tx, comments_rx) = mpsc::channel();
         let (channel_desc_tx, channel_desc_rx) = mpsc::channel();
+        let (watch_latest_tx, watch_latest_rx) = mpsc::channel();
         let download_directory_edit = settings.download_directory.clone();
         let invidious_instance_edit = settings.invidious_instance.clone();
         let (download_sender, download_receiver) = mpsc::channel();
@@ -1661,6 +1687,11 @@ impl VeytuneApp {
             channel_shorts: None,
             channel_live: None,
             channel_list_receiver: None,
+            channel_podcasts: None,
+            channel_playlists: None,
+            channel_playlist_receiver: None,
+            remote_playlist: None,
+            remote_playlist_receiver: None,
             channel_posts: None,
             channel_posts_receiver: None,
             channel_avatars: std::collections::HashMap::new(),
@@ -1693,6 +1724,9 @@ impl VeytuneApp {
             channel_desc_sender: channel_desc_tx,
             channel_desc_receiver: channel_desc_rx,
             channel_desc: None,
+            watch_latest_sender: watch_latest_tx,
+            watch_latest_receiver: watch_latest_rx,
+            watch_latest: None,
             posts_queue: std::collections::VecDeque::new(),
             posts_receiver: None,
             posts_requested: false,
@@ -2460,15 +2494,60 @@ impl VeytuneApp {
             });
         }
         if let Some(channel_id) = &video.channel_id {
-            self.request_channel_description(channel_id);
+            self.request_watch_latest(channel_id);
         }
         self.play_video(&video);
     }
 
+    /// Fetch (once per channel per session) the channel's newest
+    /// posting, for the Watch page latest card. The cached subscription
+    /// feed (already newest-first) is used when it has the channel.
+    pub(super) fn request_watch_latest(&mut self, channel_id: &str) {
+        if channel_id.trim().is_empty() {
+            return;
+        }
+        if self
+            .watch_latest
+            .as_ref()
+            .is_some_and(|(id, _)| id == channel_id)
+        {
+            return;
+        }
+        if let Some(cached) = self.library.feed_cache.get(channel_id).and_then(|videos| {
+            videos
+                .iter()
+                .filter(|v| !v.is_short)
+                .max_by_key(|v| v.published.unwrap_or(0))
+                .cloned()
+        }) {
+            let mut video = Video::from(&cached);
+            video.channel_id = Some(channel_id.to_owned());
+            self.watch_latest = Some((channel_id.to_owned(), video));
+            return;
+        }
+        let sender = self.watch_latest_sender.clone();
+        let ytdlp = self.ytdlp.clone();
+        let channel_id = channel_id.to_owned();
+        let owner = channel_id.clone();
+        self.workers.spawn(move || {
+            let latest = ytdlp
+                .channel_videos(&owner, 1, None)
+                .ok()
+                .and_then(|mut videos| {
+                    if videos.is_empty() {
+                        None
+                    } else {
+                        Some(videos.remove(0))
+                    }
+                });
+            let _ = sender.send((channel_id, latest));
+        });
+    }
+
     /// Fetch (once per channel per session) and show the channel's
-    /// "About" description, e.g. under the player on the Watch page.
-    /// A subscribed channel's stored description is used directly and
-    /// refreshed results are persisted back to the subscription.
+    /// "About" description for the channel page. A subscribed
+    /// channel's stored description is used directly and refreshed
+    /// results are persisted back to the subscription.
     pub(super) fn request_channel_description(&mut self, channel_id: &str) {
         if channel_id.trim().is_empty() {
             return;
@@ -2476,7 +2555,7 @@ impl VeytuneApp {
         if self
             .channel_desc
             .as_ref()
-            .is_some_and(|(id, _)| id == channel_id)
+            .is_some_and(|(id, _, _)| id == channel_id)
         {
             return;
         }
@@ -2488,15 +2567,17 @@ impl VeytuneApp {
             .map(|c| c.description.clone())
             .filter(|text| !text.trim().is_empty())
         {
-            self.channel_desc = Some((channel_id.to_owned(), stored));
+            self.channel_desc = Some((channel_id.to_owned(), stored, None));
             return;
         }
         let sender = self.channel_desc_sender.clone();
         let ytdlp = self.ytdlp.clone();
         let channel_id = channel_id.to_owned();
         self.workers.spawn(move || {
-            let description = ytdlp.channel_description(&channel_id, None).ok().flatten();
-            let _ = sender.send((channel_id, description));
+            let (description, followers) = ytdlp
+                .channel_about(&channel_id, None)
+                .unwrap_or((None, None));
+            let _ = sender.send((channel_id, description, followers));
         });
     }
 

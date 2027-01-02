@@ -62,8 +62,54 @@ impl Default for Engine {
 }
 
 /// A channel or list page: its videos and, for a channel, the picture.
-/// (videos, channel avatar URL, channel description)
-type Listing = (Vec<Video>, Option<String>, Option<String>);
+/// (videos, channel avatar URL, channel description, subscriber count)
+type Listing = (Vec<Video>, Option<String>, Option<String>, Option<u64>);
+
+/// One playlist as listed on a channel's Podcasts/Playlists tab.
+#[derive(Clone, Debug)]
+pub struct ChannelPlaylist {
+    pub id: String,
+    pub title: String,
+    pub thumbnail: Option<String>,
+}
+
+pub(crate) fn is_valid_playlist_id(value: &str) -> bool {
+    value.starts_with("PL")
+        && value.len() >= 10
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+/// Playlist entries of a Podcasts/Playlists tab dump (IDs are `PL…`,
+/// which video listings would filter out).
+fn playlists_from_entries(entries: Vec<Option<VideoDump>>) -> Vec<ChannelPlaylist> {
+    let mut seen = std::collections::HashSet::new();
+    entries
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let id = entry.id?.trim().to_owned();
+            let title = entry.title?.trim().to_owned();
+            if !is_valid_playlist_id(&id) || title.is_empty() || !seen.insert(id.clone()) {
+                return None;
+            }
+            let thumbnail = entry.thumbnail.filter(|url| !url.is_empty()).or_else(|| {
+                entry
+                    .thumbnails
+                    .iter()
+                    .find(|image| !image.url.is_empty())
+                    .map(|image| image.url.clone())
+            });
+            Some(ChannelPlaylist {
+                id,
+                title,
+                thumbnail,
+            })
+        })
+        .collect()
+}
 
 /// Part of the timeout message; also how timeouts are counted.
 const TIMED_OUT: &str = "timed out after";
@@ -87,6 +133,9 @@ struct SearchDump {
     /// The channel's own description (channel listings only).
     #[serde(default)]
     description: Option<String>,
+    /// Subscriber count (channel listings only).
+    #[serde(default)]
+    channel_follower_count: Option<u64>,
 }
 
 /// yt-dlp runs YouTube's JavaScript with QuickJS (`qjs`) and nothing else.
@@ -179,10 +228,19 @@ fn probe_quickjs() -> Option<String> {
 
 /// Joins the one-JSON-document-per-line output of a multi-tab listing.
 /// The flag says whether the Videos tab was among them.
-fn merge_tabs(stdout: &[u8]) -> (Vec<Video>, Option<String>, bool, Option<String>) {
+fn merge_tabs(
+    stdout: &[u8],
+) -> (
+    Vec<Video>,
+    Option<String>,
+    bool,
+    Option<String>,
+    Option<u64>,
+) {
     let mut videos: Vec<Video> = Vec::new();
     let mut avatar = None;
     let mut description = None;
+    let mut followers = None;
     let mut has_videos_tab = false;
     for line in stdout.split(|b| *b == b'\n') {
         let Ok(dump) = serde_json::from_slice::<SearchDump>(line) else {
@@ -199,6 +257,7 @@ fn merge_tabs(stdout: &[u8]) -> (Vec<Video>, Option<String>, bool, Option<String
                 .map(|text| text.trim().to_owned())
                 .filter(|text| !text.is_empty());
         }
+        followers = followers.or(dump.channel_follower_count);
         let limit = if is_short || is_stream { 5 } else { 15 };
         for mut entry in entries_to_videos(dump.entries).into_iter().take(limit) {
             entry.is_short = is_short;
@@ -212,7 +271,7 @@ fn merge_tabs(stdout: &[u8]) -> (Vec<Video>, Option<String>, bool, Option<String
             }
         }
     }
-    (videos, avatar, has_videos_tab, description)
+    (videos, avatar, has_videos_tab, description, followers)
 }
 
 /// Videos of every document, first occurrence wins.
@@ -269,6 +328,9 @@ struct VideoDump {
     timestamp: Option<i64>,
     #[serde(default)]
     live_status: Option<String>,
+    /// Artwork list (playlist entries carry only this, no single thumb).
+    #[serde(default)]
+    thumbnails: Vec<PageImage>,
     #[serde(default)]
     chapters: Option<Vec<ChapterDump>>,
     /// Subtitle tracks by language code (full dumps only). Keys are what we
@@ -902,7 +964,7 @@ impl YtDlp {
                         last_line(&stderr).unwrap_or("unknown yt-dlp error")
                     );
                 }
-                Ok((merged, None, None))
+                Ok((merged, None, None, None))
             },
         )?;
         Ok(listing.0)
@@ -982,7 +1044,7 @@ impl YtDlp {
         .to_vec();
         args.extend(["videos", "streams", "shorts"].map(|tab| format!("{base}/{tab}")));
 
-        let (videos, avatar, _description) = self.shared(
+        let (videos, avatar, _description, _followers) = self.shared(
             "refresh",
             &self.engine.listings,
             &format!("refresh {channel_id}"),
@@ -1009,7 +1071,7 @@ impl YtDlp {
             Some(cancel),
         )?;
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let (videos, avatar, has_videos_tab, description) = merge_tabs(&output.stdout);
+        let (videos, avatar, has_videos_tab, description, followers) = merge_tabs(&output.stdout);
         // A channel without that tab is empty, not a failure.
         if !has_videos_tab
             && !output.status_success
@@ -1020,7 +1082,7 @@ impl YtDlp {
                 last_line(&stderr).unwrap_or("unknown yt-dlp error")
             );
         }
-        Ok((videos, avatar, description))
+        Ok((videos, avatar, description, followers))
     }
 
     /// The channel's picture, for channels a refresh has not covered yet.
@@ -1032,17 +1094,18 @@ impl YtDlp {
         Ok(self.flat_list(&url, 1, None)?.1)
     }
 
-    /// The channel's own "About" description, from its Videos tab dump.
-    pub fn channel_description(
+    /// `(description, subscriber count)` for the channel About tab.
+    pub fn channel_about(
         &self,
         channel_id: &str,
         cancel: Option<&AtomicBool>,
-    ) -> Result<Option<String>> {
+    ) -> Result<(Option<String>, Option<u64>)> {
         if !is_valid_channel_id(channel_id) {
             bail!("Invalid channel ID");
         }
         let url = format!("https://www.youtube.com/channel/{channel_id}/videos");
-        Ok(self.flat_list(&url, 1, cancel)?.2)
+        let listing = self.flat_list(&url, 1, cancel)?;
+        Ok((listing.2, listing.3))
     }
 
     /// Latest videos from a channel page, via one flat yt-dlp invocation
@@ -1103,7 +1166,7 @@ impl YtDlp {
         }
         let url = format!("https://www.youtube.com/channel/{channel_id}/{tab}");
         match self.flat_list(&url, limit.clamp(1, 30), cancel) {
-            Ok((videos, _, _)) => Ok(videos),
+            Ok((videos, _, _, _)) => Ok(videos),
             Err(error)
                 if error
                     .to_string()
@@ -1113,6 +1176,79 @@ impl YtDlp {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// A channel's Podcasts or Playlists tab: the playlists it lists
+    /// (both tabs enumerate `PL…` playlists). Empty when the channel
+    /// has no such tab.
+    pub fn channel_playlists(
+        &self,
+        channel_id: &str,
+        tab: &str,
+        limit: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<ChannelPlaylist>> {
+        if !is_valid_channel_id(channel_id) {
+            bail!("Invalid channel ID");
+        }
+        if tab != "podcasts" && tab != "playlists" {
+            bail!("Invalid channel tab");
+        }
+        let url = format!("https://www.youtube.com/channel/{channel_id}/{tab}");
+        let mut args: Vec<String> = [
+            "--ignore-config",
+            "--dump-single-json",
+            "--flat-playlist",
+            "--skip-download",
+            "--no-warnings",
+            "--no-progress",
+            "--no-colors",
+            "--ignore-errors",
+            "--playlist-end",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        args.push(limit.clamp(1, 30).to_string());
+        args.push(url);
+        let output = self.run_job(
+            "channel",
+            Priority::Interactive,
+            &args,
+            CAPTURE_TIMEOUT,
+            cancel,
+        )?;
+        if !output.status_success {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains(&format!("does not have a {tab} tab")) {
+                return Ok(Vec::new());
+            }
+            bail!(
+                "Listing failed: {}",
+                last_line(&stderr).unwrap_or("unknown yt-dlp error")
+            );
+        }
+        if output.stdout.iter().all(u8::is_ascii_whitespace) {
+            return Ok(Vec::new());
+        }
+        let dump: SearchDump = serde_json::from_slice(&output.stdout)
+            .context("yt-dlp returned invalid JSON for the list")?;
+        Ok(playlists_from_entries(dump.entries))
+    }
+
+    /// Videos of one YouTube playlist (`PL…`), for the channel
+    /// Podcasts/Playlists tabs.
+    pub fn playlist_videos(
+        &self,
+        playlist_id: &str,
+        limit: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<Video>> {
+        if !is_valid_playlist_id(playlist_id) {
+            bail!("Invalid playlist ID");
+        }
+        let url = format!("https://www.youtube.com/playlist?list={playlist_id}");
+        Ok(self.flat_list(&url, limit.clamp(1, 50), cancel)?.0)
     }
 
     /// Flat listing of a YouTube list page, with approximate upload dates.
@@ -1162,7 +1298,7 @@ impl YtDlp {
             );
         }
         if output.stdout.iter().all(u8::is_ascii_whitespace) {
-            return Ok((Vec::new(), None, None));
+            return Ok((Vec::new(), None, None, None));
         }
         let dump: SearchDump = serde_json::from_slice(&output.stdout)
             .context("yt-dlp returned invalid JSON for the list")?;
@@ -1171,7 +1307,12 @@ impl YtDlp {
             .description
             .map(|text| text.trim().to_owned())
             .filter(|text| !text.is_empty());
-        Ok((entries_to_videos(dump.entries), avatar, description))
+        Ok((
+            entries_to_videos(dump.entries),
+            avatar,
+            description,
+            dump.channel_follower_count,
+        ))
     }
 
     pub fn video_info_with_cancel(
@@ -1255,6 +1396,7 @@ impl YtDlp {
             view_count: dump.view_count,
             timestamp: dump.timestamp,
             live_status: dump.live_status.clone(),
+            thumbnails: dump.thumbnails,
             chapters: dump.chapters,
             subtitles: dump.subtitles,
         })]);
@@ -1890,15 +2032,16 @@ mod tests {
 null
 {"webpage_url":"https://www.youtube.com/channel/c/shorts","entries":[{"id":"bbbbbbbbbbb","title":"B"},{"id":"ccccccccccc","title":"C"}]}
 "#;
-        let (videos, _, has_videos_tab, _) = super::merge_tabs(out);
+        let (videos, _, has_videos_tab, _, _) = super::merge_tabs(out);
         assert!(has_videos_tab);
         let flags: Vec<bool> = videos.iter().map(|v| v.is_short).collect();
         assert_eq!(flags, [false, true, true]);
     }
 
     use super::{
-        entries_to_videos, export_format_selector, is_valid_channel_id, is_valid_video_id,
-        parse_progress, playback_format, sponsorblock_args, validate_youtube_url, DownloadOptions,
+        entries_to_videos, export_format_selector, is_valid_channel_id, is_valid_playlist_id,
+        is_valid_video_id, parse_progress, playback_format, playlists_from_entries,
+        sponsorblock_args, validate_youtube_url, DownloadOptions,
     };
 
     #[test]
@@ -2091,6 +2234,28 @@ null
         assert_eq!(videos[0].view_count, Some(42));
         assert_eq!(videos[0].live_status, "was_live");
         assert_eq!(dump.description.as_deref(), Some("About this channel"));
+    }
+
+    #[test]
+    fn playlist_entries_parse_podcasts_and_playlists_tabs() {
+        let dump: super::SearchDump = serde_json::from_str(
+            r#"{"entries":[
+                {"id":"PLcKP282Ii48tD7cQ3LVL8T552VJ7yrqGQ","title":"The Sideload","thumbnails":[{"url":"https://i.ytimg.com/vi/x/hqdefault.jpg","width":480,"height":270}]},
+                {"id":"dQw4w9WgXcQ","title":"A video, not a playlist"},
+                {"id":"PLcKP282Ii48tD7cQ3LVL8T552VJ7yrqGQ","title":"Duplicate"}
+            ]}"#,
+        )
+        .unwrap();
+        let playlists = playlists_from_entries(dump.entries);
+        assert_eq!(playlists.len(), 1);
+        assert_eq!(playlists[0].title, "The Sideload");
+        assert_eq!(
+            playlists[0].thumbnail.as_deref(),
+            Some("https://i.ytimg.com/vi/x/hqdefault.jpg")
+        );
+        assert!(is_valid_playlist_id("PLcKP282Ii48tD7cQ3LVL8T552VJ7yrqGQ"));
+        assert!(!is_valid_playlist_id("dQw4w9WgXcQ"));
+        assert!(!is_valid_playlist_id("../etc/passwd"));
     }
 
     #[test]
