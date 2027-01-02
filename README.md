@@ -90,7 +90,7 @@ Runtime dependencies: `mpv`, `ffmpeg` (recommended for merging streams), `python
 
 ### Arch Linux
 
-Release package (from the `v0.5.17` tag):
+Release package (from the `v0.5.18` tag):
 
 ```sh
 # copy native/PKGBUILD into a clean directory, then:
