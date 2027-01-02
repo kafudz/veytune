@@ -307,6 +307,48 @@ struct ChapterDump {
 pub struct DownloadOptions {
     pub max_height: u32,
     pub sponsorblock: bool,
+    /// The video is a Short (vertical): export preset differs.
+    pub shorts: bool,
+    /// Export height cap for regular videos (0 = use `max_height`).
+    pub regular_height: u32,
+    /// Export height cap for Shorts (0 = use `max_height`).
+    pub shorts_height: u32,
+}
+
+/// Recommended export format selection: H.264 (avc1, High profile)
+/// video with AAC-LC (`mp4a.40.2`, falling back to any `mp4a`) audio,
+/// landscape for regular videos and vertical for Shorts, capped at
+/// the per-type height (or `max_height`). Frame rate and color space
+/// are left untouched, so they match the source (BT.709 for SDR).
+pub fn export_format_selector(options: &DownloadOptions) -> String {
+    let cap = if options.shorts {
+        if options.shorts_height > 0 {
+            options.shorts_height
+        } else {
+            options.max_height
+        }
+    } else if options.regular_height > 0 {
+        options.regular_height
+    } else {
+        options.max_height
+    };
+    let aspect = if options.shorts {
+        "aspect_ratio<1"
+    } else {
+        "aspect_ratio>1"
+    };
+    if cap == 0 {
+        format!(
+            "bv*[{aspect}][vcodec^=avc1]+ba[acodec^=mp4a.40.2]\
+             /bv*[{aspect}][vcodec^=avc1]+ba/bv*+ba[acodec^=mp4a.40.2]/b"
+        )
+    } else {
+        format!(
+            "bv*[height<={cap}][{aspect}][vcodec^=avc1]+ba[acodec^=mp4a.40.2]\
+             /bv*[height<={cap}][{aspect}][vcodec^=avc1]+ba\
+             /b[height<={cap}]/bv*[height<={cap}]+ba/b"
+        )
+    }
 }
 
 /// Effective playback format for a quality preference:
@@ -1318,7 +1360,7 @@ impl YtDlp {
         };
         let extracting = Instant::now();
 
-        let format = format_selector(options.max_height);
+        let format = export_format_selector(options);
         let mut download_command = supervised(self.executable.as_os_str());
         set_pdeathsig(&mut download_command);
         lower_priority(&mut download_command, 10);
@@ -1362,9 +1404,19 @@ impl YtDlp {
             ])
             .arg(&format)
             .args(sponsorblock_args(options.sponsorblock))
+            // Regular exports: MP4 with the moov atom up front
+            // (fast start streaming). Shorts: plain MP4.
+            .args(if options.shorts {
+                Vec::new()
+            } else {
+                vec![
+                    "--postprocessor-args".to_owned(),
+                    "ffmpeg:-movflags +faststart".to_owned(),
+                ]
+            })
             .args([
                 "--merge-output-format",
-                "mkv",
+                "mp4",
                 "--trim-filenames",
                 "180",
                 "--paths",
@@ -1846,8 +1898,9 @@ null
     }
 
     use super::{
-        entries_to_videos, format_selector, is_valid_channel_id, is_valid_video_id, parse_progress,
-        player_format, sponsorblock_args, validate_youtube_url,
+        entries_to_videos, export_format_selector, format_selector, is_valid_channel_id,
+        is_valid_video_id, parse_progress, player_format, sponsorblock_args, validate_youtube_url,
+        DownloadOptions,
     };
 
     #[test]
@@ -1916,6 +1969,7 @@ null
                 &super::DownloadOptions {
                     max_height: 1080,
                     sponsorblock: false,
+                    ..Default::default()
                 },
                 7,
                 &tx,
@@ -2029,6 +2083,35 @@ null
         assert_eq!(format_selector(0), "bv*+ba/b");
     }
 
+    #[test]
+    fn export_selector_matches_the_recommended_presets() {
+        let regular = DownloadOptions {
+            max_height: 1080,
+            regular_height: 2160,
+            ..Default::default()
+        };
+        let sel = export_format_selector(&regular);
+        assert!(
+            sel.starts_with(
+                "bv*[height<=2160][aspect_ratio>1][vcodec^=avc1]+ba[acodec^=mp4a.40.2]/"
+            ),
+            "{sel}"
+        );
+        let shorts = DownloadOptions {
+            max_height: 1080,
+            shorts: true,
+            shorts_height: 1920,
+            ..Default::default()
+        };
+        let sel = export_format_selector(&shorts);
+        assert!(
+            sel.starts_with("bv*[height<=1920][aspect_ratio<1][vcodec^=avc1]"),
+            "{sel}"
+        );
+        // No fps/colour filters: source frame rate and BT.709 pass through.
+        assert!(!sel.contains("fps") && !sel.contains("color"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn silent_download_and_its_helpers_can_be_cancelled() {
@@ -2057,6 +2140,7 @@ null
             &DownloadOptions {
                 max_height: 720,
                 sponsorblock: false,
+                ..Default::default()
             },
             1,
             &events,
@@ -2131,6 +2215,7 @@ mod lifecycle_tests {
         let options = DownloadOptions {
             max_height: 720,
             sponsorblock: false,
+            ..Default::default()
         };
         ytdlp
             .download(

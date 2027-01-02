@@ -304,6 +304,9 @@ impl VeytuneApp {
         let events = self.download_sender.clone();
         let max_height = self.settings.max_height;
         let sponsorblock = self.settings.sponsorblock;
+        let shorts = video.is_short || url.contains("/shorts/");
+        let regular_height = self.settings.download_regular_height;
+        let shorts_height = self.settings.download_shorts_height;
         // Guard the whole closure: a panic here must release the claim
         // and report failure, never leave a task "running" forever.
         if !self.workers.spawn_download(move || {
@@ -322,6 +325,9 @@ impl VeytuneApp {
                     &crate::ytdlp::DownloadOptions {
                         max_height,
                         sponsorblock,
+                        shorts,
+                        regular_height,
+                        shorts_height,
                     },
                     task_id,
                     &events,

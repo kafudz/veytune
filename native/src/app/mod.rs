@@ -1125,6 +1125,8 @@ pub struct VeytuneApp {
     workers: Workers,
     /// YouTube-style layout state.
     sidebar_collapsed: bool,
+    /// Header profile strip (select/add/remove profiles) is showing.
+    profile_menu_open: bool,
     searched: bool,
     watch: Option<Video>,
     watch_queue: Vec<Video>,
@@ -1197,6 +1199,7 @@ pub struct VeytuneApp {
     comments_loading: bool,
     comments_for: Option<String>,
     new_playlist_name: String,
+    new_profile_name: String,
     renaming_playlist: Option<String>,
     rename_text: String,
     delete_confirm: Option<String>,
@@ -1645,6 +1648,7 @@ impl VeytuneApp {
             pending_client_fallback: false,
             workers,
             sidebar_collapsed: false,
+            profile_menu_open: false,
             searched: false,
             watch: None,
             watch_queue: Vec::new(),
@@ -1701,6 +1705,7 @@ impl VeytuneApp {
             comments_loading: false,
             comments_for: None,
             new_playlist_name: String::new(),
+            new_profile_name: String::new(),
             renaming_playlist: None,
             rename_text: String::new(),
             delete_confirm: None,
@@ -1887,6 +1892,56 @@ impl VeytuneApp {
     fn flush_library(&mut self) {
         if let Some(writer) = self.library_writer.take() {
             writer.finish();
+        }
+    }
+
+    /// Switch the active profile and persist the choice.
+    pub(super) fn activate_profile(&mut self, id: String) {
+        self.settings.active_profile = id;
+        match storage::save_settings(&self.settings) {
+            Err(error) => self.error_message = Some(error.to_string()),
+            Ok(()) => self.notify("Active profile changed".to_owned()),
+        }
+    }
+
+    /// Create a profile from `new_profile_name`, switch to it, and
+    /// clear the input. Shared by the header menu and Library.
+    pub(super) fn add_profile_from_input(&mut self) {
+        let name = self.new_profile_name.trim().to_owned();
+        match self.library.add_profile(&name) {
+            Some(profile) => {
+                self.new_profile_name.clear();
+                self.save_library_best_effort();
+                self.activate_profile(profile.id);
+            }
+            None => {
+                self.error_message = Some(
+                    "Could not add profile: name is empty, too long, or already exists.".to_owned(),
+                );
+            }
+        }
+    }
+
+    /// Remove a profile; when the active one goes away, fall back to
+    /// "All Channels" (or the first remaining profile).
+    pub(super) fn remove_profile_by_id(&mut self, id: &str) {
+        if !self.library.remove_profile(id) {
+            self.error_message = Some("That profile cannot be removed.".to_owned());
+            return;
+        }
+        self.save_library_best_effort();
+        if self.settings.active_profile == id {
+            let fallback = self
+                .library
+                .profiles
+                .iter()
+                .find(|p| p.id == "allChannels")
+                .or_else(|| self.library.profiles.first())
+                .map(|p| p.id.clone())
+                .unwrap_or_else(|| "allChannels".to_owned());
+            self.activate_profile(fallback);
+        } else {
+            self.notify("Profile removed".to_owned());
         }
     }
 

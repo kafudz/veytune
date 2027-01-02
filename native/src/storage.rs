@@ -59,6 +59,22 @@ pub struct Settings {
     /// YouTube's relevance order.
     #[serde(default)]
     pub search_sort_newest: bool,
+    /// Download/export height cap for regular (landscape) videos:
+    /// 1080 (1080p) or 2160 (4K).
+    #[serde(default = "default_download_regular_height")]
+    pub download_regular_height: u32,
+    /// Download/export height cap for Shorts (vertical): 1920
+    /// (1080×1920) or 1280 (720×1280).
+    #[serde(default = "default_download_shorts_height")]
+    pub download_shorts_height: u32,
+}
+
+fn default_download_regular_height() -> u32 {
+    1080
+}
+
+fn default_download_shorts_height() -> u32 {
+    1920
 }
 
 fn default_worker_threads() -> usize {
@@ -90,6 +106,8 @@ impl Default for Settings {
             custom_colors: Default::default(),
             worker_threads: default_worker_threads(),
             search_sort_newest: false,
+            download_regular_height: default_download_regular_height(),
+            download_shorts_height: default_download_shorts_height(),
         }
     }
 }
@@ -312,6 +330,70 @@ impl LibraryState {
             .find(|p| p.id == active_id)
             .or_else(|| self.profiles.iter().find(|p| p.id == "allChannels"))
             .or_else(|| self.profiles.first())
+    }
+
+    /// Create a profile with the given display name (trimmed, non-empty,
+    /// no case-insensitive duplicate). The ID is a slug of the name,
+    /// made unique with a numeric suffix. Returns the new profile.
+    pub fn add_profile(&mut self, name: &str) -> Option<Profile> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 40 {
+            return None;
+        }
+        if self
+            .profiles
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case(name))
+        {
+            return None;
+        }
+        let mut slug: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>()
+            .trim_matches('-')
+            .to_owned();
+        if slug.is_empty() {
+            slug = "profile".to_owned();
+        }
+        let base = slug.clone();
+        let mut suffix = 2;
+        while self.profiles.iter().any(|p| p.id == slug) {
+            slug = format!("{base}-{suffix}");
+            suffix += 1;
+        }
+        let profile = Profile {
+            id: slug,
+            name: name.to_owned(),
+            bg_color: String::new(),
+            text_color: String::new(),
+            channel_ids: Vec::new(),
+        };
+        self.profiles.push(profile.clone());
+        self.schema_version = 2;
+        Some(profile)
+    }
+
+    /// Remove a profile by ID. The built-in "All Channels" profile is
+    /// protected (it is the fallback active profile); returns false
+    /// when nothing was removed.
+    pub fn remove_profile(&mut self, id: &str) -> bool {
+        if id == "allChannels" {
+            return false;
+        }
+        let before = self.profiles.len();
+        self.profiles.retain(|p| p.id != id);
+        let removed = self.profiles.len() != before;
+        if removed {
+            self.schema_version = 2;
+        }
+        removed
     }
 
     /// Remove one history entry by video ID.
@@ -920,6 +1002,16 @@ mod tests {
 
         let stats = library.merge_import(data.clone());
         assert_eq!((stats.channels, stats.profiles, stats.playlists), (1, 1, 1));
+        // Profile add/remove: slug ids, duplicate names refused, the
+        // built-in All Channels profile cannot be removed.
+        let gaming = library.add_profile("Gaming!").expect("profile");
+        assert_eq!(gaming.id, "gaming");
+        assert!(library.add_profile("gaming!").is_none());
+        let gaming2 = library.add_profile("Gaming 2").expect("profile");
+        assert_eq!(gaming2.id, "gaming-2");
+        assert!(library.remove_profile(&gaming.id));
+        assert!(!library.remove_profile("allChannels"));
+        assert!(!library.remove_profile("missing"));
         // Second import of the same data adds nothing new .
         let stats = library.merge_import(data);
         assert_eq!((stats.channels, stats.profiles, stats.playlists), (0, 0, 0));

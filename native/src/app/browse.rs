@@ -35,9 +35,11 @@ impl VeytuneApp {
     pub(super) fn draw_header(&mut self, ui: &mut egui::Ui) {
         let mut submit = false;
         let mut go_feed = false;
-        let mut go_library = false;
         let mut toggle_sidebar = false;
         let mut new_window = false;
+        let mut profile_activate: Option<String> = None;
+        let mut profile_remove: Option<String> = None;
+        let mut profile_add = false;
         egui::Panel::top("header")
             .frame(
                 egui::Frame::default()
@@ -151,12 +153,32 @@ impl VeytuneApp {
                             ))
                             .layout(Layout::right_to_left(Align::Center)),
                     );
-                    // Avatar button -> Library.
+                    // Profile button: initial of the active profile.
+                    // Toggles the inline profile strip under the header
+                    // (popup menus here are unreliable, and can also
+                    // hide under the embedded mpv window).
+                    let active_profile_name = self
+                        .library
+                        .active_profile(&self.settings.active_profile)
+                        .map(|p| p.name.clone());
+                    let initial = active_profile_name
+                        .as_deref()
+                        .and_then(|name| name.chars().next())
+                        .map(|c| c.to_ascii_uppercase().to_string())
+                        .unwrap_or_else(|| "F".to_owned());
                     if right
-                        .add(egui::Button::new(RichText::new("F").strong()).fill(theme::p().chip))
+                        .add(
+                            egui::Button::new(RichText::new(initial).strong())
+                                .fill(theme::p().chip),
+                        )
+                        .on_hover_text(
+                            active_profile_name
+                                .as_deref()
+                                .unwrap_or("Profile (select or add)"),
+                        )
                         .clicked()
                     {
-                        go_library = true;
+                        self.profile_menu_open = !self.profile_menu_open;
                     }
                     if right
                         .add(egui::Button::new("🔔").fill(Color32::TRANSPARENT))
@@ -172,6 +194,49 @@ impl VeytuneApp {
                         new_window = true;
                     }
                 }
+                // Inline profile strip (toggled by the avatar button):
+                // select a profile, add one, or remove one.
+                if self.profile_menu_open {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Profile:").size(10.0).strong());
+                        for profile in self.library.profiles.clone() {
+                            let active = profile.id == self.settings.active_profile;
+                            if ui.selectable_label(active, profile.name.clone()).clicked()
+                                && !active
+                            {
+                                profile_activate = Some(profile.id.clone());
+                            }
+                            if profile.id != "allChannels"
+                                && ui
+                                    .small_button("Remove")
+                                    .on_hover_text(format!("Remove profile {}", profile.name))
+                                    .clicked()
+                            {
+                                profile_remove = Some(profile.id.clone());
+                            }
+                        }
+                        if self.library.profiles.is_empty() {
+                            ui.label(
+                                RichText::new("none yet")
+                                    .size(10.0)
+                                    .color(theme::p().text_dim),
+                            );
+                        }
+                        ui.label(RichText::new("New:").size(10.0));
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut self.new_profile_name)
+                                .desired_width(140.0)
+                                .hint_text("Profile name"),
+                        );
+                        if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            profile_add = true;
+                        }
+                        if ui.small_button("Add profile").clicked() {
+                            profile_add = true;
+                        }
+                    });
+                }
             });
         if toggle_sidebar {
             self.sidebar_collapsed = !self.sidebar_collapsed;
@@ -182,9 +247,14 @@ impl VeytuneApp {
         if go_feed {
             self.current_tab = Tab::Feed;
         }
-        if go_library {
-            self.current_tab = Tab::Library;
-            self.refresh_library_files();
+        if let Some(id) = profile_activate {
+            self.activate_profile(id);
+        }
+        if profile_add {
+            self.add_profile_from_input();
+        }
+        if let Some(id) = profile_remove {
+            self.remove_profile_by_id(&id);
         }
         if submit {
             // start_search supersedes any in-flight search (cancels its

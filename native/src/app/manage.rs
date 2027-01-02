@@ -352,6 +352,8 @@ impl VeytuneApp {
             }
         }
 
+        let mut confirm_clear_history = false;
+        let mut cancel_clear_history = false;
         let history_count = self.library.history.len();
         settings_section(ui, &format!("History ({history_count})"), |ui| {
             if self.library.history.is_empty() {
@@ -377,14 +379,60 @@ impl VeytuneApp {
                             );
                         }
                     });
+                ui.add_space(6.0);
+                if self.history_confirm_clear {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Confirm clear history").color(theme::p().error),
+                                )
+                                .small(),
+                            )
+                            .clicked()
+                        {
+                            confirm_clear_history = true;
+                        }
+                        if ui.small_button("Cancel").clicked() {
+                            cancel_clear_history = true;
+                        }
+                    });
+                } else if ui.small_button("Clear history").clicked() {
+                    self.history_confirm_clear = true;
+                }
             }
         });
+        if cancel_clear_history {
+            self.history_confirm_clear = false;
+        }
+        if confirm_clear_history {
+            self.library.clear_history();
+            self.save_library_best_effort();
+            self.history_confirm_clear = false;
+            self.notify("History cleared".to_owned());
+        }
 
         let mut activate_id: Option<String> = None;
+        let mut remove_profile_id: Option<String> = None;
+        let mut add_profile_clicked = false;
         let profile_count = self.library.profiles.len();
         settings_section(ui, &format!("Profiles ({profile_count})"), |ui| {
+            ui.horizontal(|ui| {
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut self.new_profile_name)
+                        .desired_width(220.0)
+                        .hint_text("New profile name"),
+                );
+                if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    add_profile_clicked = true;
+                }
+                if ui.small_button("Add profile").clicked() {
+                    add_profile_clicked = true;
+                }
+            });
+            ui.add_space(6.0);
             if self.library.profiles.is_empty() {
-                empty_note(ui, "None imported yet.");
+                empty_note(ui, "No profiles yet — add one above, or import legacy FreeTube data from Settings.");
             } else {
                 egui::ScrollArea::vertical()
                     .id_salt("library-profiles")
@@ -393,13 +441,19 @@ impl VeytuneApp {
                         for profile in &self.library.profiles {
                             let active = profile.id == self.settings.active_profile;
                             let marker = if active { "▶" } else { "●" };
+                            let profile_id = profile.id.clone();
                             action_row(
                                 ui,
                                 &format!("{marker}  {}", profile.name),
                                 &format!("{} channels", profile.channel_ids.len()),
                                 |ui| {
                                     if !active && ui.small_button("Use").clicked() {
-                                        activate_id = Some(profile.id.clone());
+                                        activate_id = Some(profile_id.clone());
+                                    }
+                                    if profile_id != "allChannels"
+                                        && ui.small_button("Remove").clicked()
+                                    {
+                                        remove_profile_id = Some(profile_id.clone());
                                     }
                                 },
                             );
@@ -408,11 +462,13 @@ impl VeytuneApp {
             }
         });
         if let Some(id) = activate_id {
-            self.settings.active_profile = id;
-            match storage::save_settings(&self.settings) {
-                Err(error) => self.error_message = Some(error.to_string()),
-                Ok(()) => self.notify("Active profile changed".to_owned()),
-            }
+            self.activate_profile(id);
+        }
+        if add_profile_clicked {
+            self.add_profile_from_input();
+        }
+        if let Some(id) = remove_profile_id {
+            self.remove_profile_by_id(&id);
         }
 
         let mut open_playlists = false;
@@ -536,6 +592,45 @@ impl VeytuneApp {
                         .color(theme::p().text_muted),
                 );
             });
+        });
+
+        settings_section(ui, "Downloads / export", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Regular videos:");
+                for (height, label) in [(1080u32, "1080p (1920×1080)"), (2160, "4K (3840×2160)")]
+                {
+                    if ui
+                        .selectable_label(self.settings.download_regular_height == height, label)
+                        .clicked()
+                    {
+                        self.settings.download_regular_height = height;
+                        if let Err(error) = storage::save_settings(&self.settings) {
+                            eprintln!("veytune: could not save export settings: {error}");
+                        }
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("YouTube Shorts:");
+                for (height, label) in [(1920u32, "1080×1920"), (1280, "720×1280")] {
+                    if ui
+                        .selectable_label(self.settings.download_shorts_height == height, label)
+                        .clicked()
+                    {
+                        self.settings.download_shorts_height = height;
+                        if let Err(error) = storage::save_settings(&self.settings) {
+                            eprintln!("veytune: could not save export settings: {error}");
+                        }
+                    }
+                }
+            });
+            ui.label(
+                RichText::new(
+                    "Exports are MP4 (regular videos with fast-start moov), H.264 (High profile) + AAC-LC preferred, landscape 16:9 for regular and vertical 9:16 for Shorts. Frame rate and BT.709 colour match the source.",
+                )
+                .size(9.0)
+                .color(theme::p().text_muted),
+            );
         });
 
         settings_section(ui, "Integrations & privacy", |ui| {
