@@ -19,6 +19,12 @@ const ICON_COMPRESS: &str = "\u{f066}";
 const ICON_PIP: &str = "\u{f03e}";
 const ICON_CAMERA: &str = "\u{f030}";
 
+/// Whether a video gets the Shorts export/playback preset (vertical)
+/// rather than the regular-video one.
+fn is_short_video(video: &Video) -> bool {
+    video.is_short || video.url.contains("/shorts/")
+}
+
 /// Quality-menu choices: persisted `quality_override` value → button label.
 const QUALITY_CHOICES: [(&str, &str); 9] = [
     ("auto", "Auto"),
@@ -286,51 +292,69 @@ impl VeytuneApp {
                 self.error_message = None;
                 return;
             }
-            self.save_player_progress();
-            if let Some(session) = &mut self.player {
-                session.handle.loadfile(&url);
-                session.handle.set_pause(false);
-                session.video = video.clone();
-                session.loads += 1;
-                session.loaded = false;
-                session.buffering = false;
-                session.live = false;
-                session.paused = false;
-                session.restore_captions = None;
-                session.video_id = video.id.clone();
-                session.title = video.title.clone();
-                session.position = 0.0;
-                session.duration = 0.0;
-                session.ended = false;
-                session.video_w = 0;
-                session.video_h = 0;
-                session.seek_on_load = std::mem::take(&mut self.pending_seek);
-                session.chapters.clear();
-                session.extractor_error = None;
-                // The running mpv keeps its spawn-time clients; a new
-                // video starts the bot-wall fallback story afresh.
-                session.client_fallback = false;
-                self.pending_client_fallback = false;
-                session.subtitles.clear();
-                session.pick_auto = self.auto_captions;
-                // A track number picked before would mean another language.
-                session
-                    .handle
-                    .set_caption_language(&self.settings.caption_lang);
-                session.handle.set_speed(1.0);
-                session.speed = 1.0;
-                session.last_saved_progress = 0.0;
+            // Switching between regular and Shorts changes the preset
+            // format, which is a spawn-time mpv option: respawn instead
+            // of loadfile so playback matches the download preset.
+            if self
+                .player
+                .as_ref()
+                .is_some_and(|s| is_short_video(&s.video) != is_short_video(video))
+            {
+                self.save_player_progress();
+                self.end_session();
+            } else {
+                self.save_player_progress();
+                if let Some(session) = &mut self.player {
+                    session.handle.loadfile(&url);
+                    session.handle.set_pause(false);
+                    session.video = video.clone();
+                    session.loads += 1;
+                    session.loaded = false;
+                    session.buffering = false;
+                    session.live = false;
+                    session.paused = false;
+                    session.restore_captions = None;
+                    session.video_id = video.id.clone();
+                    session.title = video.title.clone();
+                    session.position = 0.0;
+                    session.duration = 0.0;
+                    session.ended = false;
+                    session.video_w = 0;
+                    session.video_h = 0;
+                    session.seek_on_load = std::mem::take(&mut self.pending_seek);
+                    session.chapters.clear();
+                    session.extractor_error = None;
+                    // The running mpv keeps its spawn-time clients; a new
+                    // video starts the bot-wall fallback story afresh.
+                    session.client_fallback = false;
+                    self.pending_client_fallback = false;
+                    session.subtitles.clear();
+                    session.pick_auto = self.auto_captions;
+                    // A track number picked before would mean another language.
+                    session
+                        .handle
+                        .set_caption_language(&self.settings.caption_lang);
+                    session.handle.set_speed(1.0);
+                    session.speed = 1.0;
+                    session.last_saved_progress = 0.0;
+                }
+                self.status_message = format!("Playing {}", video.title);
+                self.error_message = None;
+                self.record_history(video);
+                return;
             }
-            self.status_message = format!("Playing {}", video.title);
-            self.error_message = None;
-            self.record_history(video);
-            return;
         }
 
         let client_fallback = std::mem::take(&mut self.pending_client_fallback);
         let mut command = Command::new("mpv");
         for arg in crate::player::base_args_with_client(
-            &crate::ytdlp::player_format(&self.settings.quality_override, self.settings.max_height),
+            &crate::ytdlp::playback_format(
+                &self.settings.quality_override,
+                self.settings.max_height,
+                is_short_video(video),
+                self.settings.download_regular_height,
+                self.settings.download_shorts_height,
+            ),
             client_fallback,
         ) {
             command.arg(arg);

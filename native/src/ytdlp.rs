@@ -23,24 +23,6 @@ use url::Url;
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// yt-dlp format selector, tuned for Intel integrated GPUs.
-///
-/// The untuned `bv*+ba/b` prefers the highest-resolution stream by yt-dlp's
-/// default sort, which today is frequently AV1 or VP9 4K. Intel iGPUs before
-/// Alder Lake have no AV1 decode and only partial VP9 10-bit accel, so mpv
-/// falls back to software decoding and pegs several cores. Prefer H.264
-/// (`avc1`, hardware-decoded by every Intel iGPU since Haswell) at or below
-/// the user's height cap, then any codec at the cap, then anything.
-pub fn format_selector(max_height: u32) -> String {
-    if max_height == 0 {
-        "bv*+ba/b".to_owned()
-    } else {
-        format!(
-            "bv*[height<={max_height}][vcodec^=avc1]+ba/b[height<={max_height}]/bv*[height<={max_height}]+ba/b/b"
-        )
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct YtDlp {
     executable: PathBuf,
@@ -351,17 +333,34 @@ pub fn export_format_selector(options: &DownloadOptions) -> String {
     }
 }
 
-/// Effective playback format for a quality preference:
-/// `"auto"` → the settings height cap, `"audio"` → audio-only,
-/// otherwise a numeric height cap (`"1080"`, `"720"`, …).
-/// Unparseable values fall back to the settings cap.
-pub fn player_format(quality: &str, settings_max_height: u32) -> String {
+/// Effective playback format for a quality preference. Playback uses
+/// the same preset as downloads (`export_format_selector`): `"auto"`
+/// → the per-type export height (regular vs Shorts), `"audio"` →
+/// audio-only, otherwise a numeric height cap (`"1080"`, `"720"`, …)
+/// applied through the same preset selector. Unparseable values fall
+/// back to the auto preset.
+pub fn playback_format(
+    quality: &str,
+    settings_max_height: u32,
+    shorts: bool,
+    regular_height: u32,
+    shorts_height: u32,
+) -> String {
+    let preset = |cap_regular: u32, cap_shorts: u32| {
+        export_format_selector(&DownloadOptions {
+            max_height: settings_max_height,
+            shorts,
+            regular_height: cap_regular,
+            shorts_height: cap_shorts,
+            ..Default::default()
+        })
+    };
     match quality.trim() {
         "audio" => "ba/b".to_owned(),
-        "auto" | "" => format_selector(settings_max_height),
+        "auto" | "" => preset(regular_height, shorts_height),
         other => match other.parse::<u32>() {
-            Ok(height) if height > 0 => format_selector(height),
-            _ => format_selector(settings_max_height),
+            Ok(height) if height > 0 => preset(height, height),
+            _ => preset(regular_height, shorts_height),
         },
     }
 }
@@ -1898,9 +1897,8 @@ null
     }
 
     use super::{
-        entries_to_videos, export_format_selector, format_selector, is_valid_channel_id,
-        is_valid_video_id, parse_progress, player_format, sponsorblock_args, validate_youtube_url,
-        DownloadOptions,
+        entries_to_videos, export_format_selector, is_valid_channel_id, is_valid_video_id,
+        parse_progress, playback_format, sponsorblock_args, validate_youtube_url, DownloadOptions,
     };
 
     #[test]
@@ -1997,13 +1995,38 @@ null
     }
 
     #[test]
-    fn player_format_mapping() {
-        assert_eq!(player_format("auto", 1080), format_selector(1080));
-        assert_eq!(player_format("", 720), format_selector(720));
-        assert_eq!(player_format("480", 1080), format_selector(480));
-        assert_eq!(player_format("audio", 1080), "ba/b");
-        assert_eq!(player_format("bogus", 720), format_selector(720));
-        assert_eq!(player_format("0", 720), format_selector(720));
+    fn playback_format_matches_the_download_preset() {
+        let opts = |shorts, regular_height, shorts_height| DownloadOptions {
+            max_height: 1080,
+            shorts,
+            regular_height,
+            shorts_height,
+            ..Default::default()
+        };
+        // Auto: the per-type export preset, exactly as downloads use.
+        assert_eq!(
+            playback_format("auto", 1080, false, 2160, 1920),
+            export_format_selector(&opts(false, 2160, 1920))
+        );
+        assert_eq!(
+            playback_format("", 1080, true, 2160, 1920),
+            export_format_selector(&opts(true, 2160, 1920))
+        );
+        // An explicit quality pick caps through the same preset selector.
+        assert_eq!(
+            playback_format("480", 1080, false, 2160, 1920),
+            export_format_selector(&opts(false, 480, 480))
+        );
+        assert_eq!(playback_format("audio", 1080, false, 2160, 1920), "ba/b");
+        // Unparseable values fall back to the auto preset.
+        assert_eq!(
+            playback_format("bogus", 720, false, 1080, 1920),
+            playback_format("auto", 720, false, 1080, 1920)
+        );
+        assert_eq!(
+            playback_format("0", 720, true, 1080, 1920),
+            playback_format("auto", 720, true, 1080, 1920)
+        );
     }
 
     /// A superseded search must kill its yt-dlp child promptly instead of
@@ -2068,19 +2091,6 @@ null
         assert_eq!(videos[0].view_count, Some(42));
         assert_eq!(videos[0].live_status, "was_live");
         assert_eq!(dump.description.as_deref(), Some("About this channel"));
-    }
-
-    #[test]
-    fn format_selector_prefers_hw_decodable_h264_under_cap() {
-        let selector = format_selector(1080);
-        // H.264 (avc1) preferred first — hardware-decoded on all Intel iGPUs.
-        assert!(selector.starts_with("bv*[height<=1080][vcodec^=avc1]+ba/"));
-        assert!(selector.contains("[height<=1080]"));
-        assert!(
-            selector.ends_with("/b"),
-            "must fall back to any format: {selector}"
-        );
-        assert_eq!(format_selector(0), "bv*+ba/b");
     }
 
     #[test]
